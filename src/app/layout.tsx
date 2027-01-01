@@ -1,25 +1,46 @@
-import type { Metadata } from "next";
-import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import { SandboxBanner } from "@/components/sandbox-banner";
-import { Navbar } from "@/components/navbar";
 
-const plusJakarta = Plus_Jakarta_Sans({
+const jakarta = Plus_Jakarta_Sans({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-plus-jakarta",
+  variable: "--font-jakarta",
+  display: "swap",
 });
 
-const jetbrainsMono = JetBrains_Mono({
+const jetbrains = JetBrains_Mono({
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  variable: "--font-jetbrains-mono",
+  variable: "--font-jetbrains",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "RekberFlow — Platform Rekber & Midman Otomatis",
+  title: {
+    default: "Rekberin — Rekber Otomatis 24/7",
+    template: "%s · Rekberin",
+  },
   description:
-    "Escrow link-based dengan Double-Entry Ledger, Immutable Audit Log, dan Auto-Release Anti-Ghosting.",
+    "Rekber otomatis 24/7 untuk transaksi akun game, item digital, dan jasa. Verifikasi QRIS & Virtual Account di bawah 5 detik, log permanen, checklist anti-hackback, dan proteksi auto-release 24 jam.",
+  applicationName: "Rekberin",
+  keywords: [
+    "rekber",
+    "rekening bersama",
+    "escrow",
+    "jual beli akun game",
+    "QRIS",
+    "Roblox",
+    "Mobile Legends",
+    "Valorant",
+    "Genshin Impact",
+  ],
+};
+
+export const viewport: Viewport = {
+  colorScheme: "light",
+  themeColor: "#ffffff",
+  width: "device-width",
+  initialScale: 1,
 };
 
 export default function RootLayout({
@@ -28,16 +49,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="id"
-      className={`${plusJakarta.variable} ${jetbrainsMono.variable} dark`}
-    >
-      <body className="min-h-screen bg-[#0A0A0B] font-sans text-[#F4F4F5] antialiased selection:bg-[#10B981]/20 selection:text-[#F4F4F5]">
+    <html lang="id" className={`${jakarta.variable} ${jetbrains.variable} bg-background`}>
+      <body className="min-h-dvh bg-background font-sans text-foreground antialiased">
         <SandboxBanner />
-        <Navbar />
-        <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 lg:py-8">
-          {children}
-        </main>
+        {children}
       </body>
     </html>
   );

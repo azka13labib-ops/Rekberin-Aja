@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Plus, Trash2, AlertCircle } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle, Landmark, Plus, Trash2 } from "lucide-react";
+import { AppHeader } from "@/components/app-header";
+import { StatusPill } from "@/components/status-badge";
+import { createClient } from "@/lib/supabase/client";
 import type { PayoutAccount } from "@/types/escrow";
 
 const BANK_OPTIONS = [
@@ -20,49 +23,60 @@ const BANK_OPTIONS = [
 export default function PayoutSettingsPage() {
   const [accounts, setAccounts] = useState<PayoutAccount[]>([]);
   const [loading, setLoading] = useState(true);
+  const [unauthorized, setUnauthorized] = useState(false);
   const [bankCode, setBankCode] = useState("BCA");
   const [accountNumber, setAccountNumber] = useState("");
   const [accountHolder, setAccountHolder] = useState("");
   const [isDefault, setIsDefault] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
 
-  async function loadAccounts() {
+  const loadAccounts = useCallback(async () => {
     setLoading(true);
     const res = await fetch("/api/payout-accounts");
+    if (res.status === 401) {
+      setUnauthorized(true);
+      setLoading(false);
+      return;
+    }
     if (res.ok) {
-      const json = (await res.json()) as {
-        ok: boolean;
-        data?: { accounts: PayoutAccount[] };
-      };
+      const json = (await res.json()) as { ok: boolean; data?: { accounts: PayoutAccount[] } };
       setAccounts(json.data?.accounts ?? []);
     }
     setLoading(false);
-  }
-
-  useEffect(() => {
-    void loadAccounts();
   }, []);
 
-  async function handleAdd(e: React.FormEvent) {
-    e.preventDefault();
+  useEffect(() => {
+    let supabase: ReturnType<typeof createClient>;
+    try {
+      supabase = createClient();
+    } catch {
+      setUnauthorized(true);
+      setLoading(false);
+      return;
+    }
+    supabase.auth.getUser().then(({ data }) => {
+      if (!data.user) {
+        setUnauthorized(true);
+        setLoading(false);
+        return;
+      }
+      void loadAccounts();
+    });
+  }, [loadAccounts]);
+
+  async function handleAdd(event: React.FormEvent) {
+    event.preventDefault();
     setErrorMsg(null);
     setSubmitting(true);
     try {
       const res = await fetch("/api/payout-accounts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          bankCode,
-          accountNumber,
-          accountHolder,
-          isDefault,
-        }),
+        body: JSON.stringify({ bankCode, accountNumber, accountHolder, isDefault }),
       });
-      const json = (await res.json()) as {
-        ok: boolean;
-        error?: { message: string };
-      };
+      const json = (await res.json()) as { ok: boolean; error?: { message: string } };
       if (!res.ok || !json.ok) {
         setErrorMsg(json.error?.message ?? "Gagal menambah rekening");
         return;
@@ -77,157 +91,206 @@ export default function PayoutSettingsPage() {
 
   async function handleDelete(id: string) {
     setErrorMsg(null);
-    const res = await fetch(`/api/payout-accounts?id=${id}`, {
-      method: "DELETE",
-    });
-    const json = (await res.json()) as {
-      ok: boolean;
-      error?: { message: string };
-    };
-    if (!res.ok || !json.ok) {
-      setErrorMsg(json.error?.message ?? "Gagal menghapus rekening");
-      return;
+    setBusyDeleteId(id);
+    try {
+      const res = await fetch(`/api/payout-accounts?id=${id}`, { method: "DELETE" });
+      const json = (await res.json()) as { ok: boolean; error?: { message: string } };
+      if (!res.ok || !json.ok) {
+        setErrorMsg(json.error?.message ?? "Gagal menghapus rekening");
+        return;
+      }
+      await loadAccounts();
+    } finally {
+      setBusyDeleteId(null);
     }
-    await loadAccounts();
   }
 
+  const inputClass =
+    "mt-2 h-12 w-full rounded-xl border border-border bg-card px-4 text-[15px] text-foreground outline-none transition-colors placeholder:text-subtle-foreground focus:border-primary focus:ring-4 focus:ring-primary/10";
+
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      <section className="rounded-lg border border-[#222225] bg-[#111113] p-5 lg:col-span-5">
-        <h1 className="text-base font-semibold tracking-tight text-[#F4F4F5]">
-          Tambah Rekening Pencairan
-        </h1>
-        <p className="mt-1 text-xs text-[#71717A]">
-          Rekening yang diawali <code className="font-mono text-[#A1A1AA]">0000</code> akan menyimulasikan gagal payout di Sandbox.
-        </p>
+    <>
+      <AppHeader />
+      <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 lg:py-10">
+        <div>
+          <p className="font-mono text-[10.5px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
+            Pengaturan
+          </p>
+          <h1 className="mt-2 text-[28px] font-extrabold leading-tight tracking-[-0.03em] text-foreground">
+            Rekening pencairan
+          </h1>
+          <p className="mt-1.5 max-w-[60ch] text-[14px] leading-relaxed text-muted-foreground">
+            Dana escrow diteruskan ke rekening yang dipilih saat room dibuat. Nominal yang diawali{" "}
+            <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-[12px] text-foreground">0000</code>{" "}
+            akan menyimulasikan payout gagal di sandbox.
+          </p>
+        </div>
 
-        <form onSubmit={handleAdd} className="mt-4 space-y-3.5">
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium uppercase tracking-[0.08em] text-[#71717A]">
-              Bank / E-Wallet
-            </label>
-            <select
-              value={bankCode}
-              onChange={(e) => setBankCode(e.target.value)}
-              className="w-full rounded-md border border-[#222225] bg-[#18181B] px-3 py-2 font-mono text-xs text-[#F4F4F5] focus:border-[#34343A] focus:outline-none"
+        {unauthorized ? (
+          <div className="mt-8 rounded-2xl border border-border bg-card px-6 py-14 text-center">
+            <p className="text-[14px] font-semibold text-foreground">Masuk dulu untuk mengelola rekening</p>
+            <p className="mx-auto mt-1.5 max-w-sm text-[13px] leading-relaxed text-muted-foreground">
+              Rekening pencairan terikat ke akun Rekberin kamu.
+            </p>
+            <a
+              href="/auth?next=/settings/payout"
+              className="mt-4 inline-flex h-10 items-center rounded-xl bg-primary px-4 text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong"
             >
-              {BANK_OPTIONS.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium uppercase tracking-[0.08em] text-[#71717A]">
-              Nomor Rekening / HP
-            </label>
-            <input
-              type="text"
-              required
-              pattern="[0-9]{5,25}"
-              value={accountNumber}
-              onChange={(e) => setAccountNumber(e.target.value.replace(/[^0-9]/g, ""))}
-              placeholder="1234567890"
-              className="w-full rounded-md border border-[#222225] bg-[#18181B] px-3 py-2 font-mono text-sm tabular-nums text-[#F4F4F5] placeholder-[#71717A] focus:border-[#34343A] focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium uppercase tracking-[0.08em] text-[#71717A]">
-              Nama Pemilik Rekening
-            </label>
-            <input
-              type="text"
-              required
-              minLength={3}
-              value={accountHolder}
-              onChange={(e) => setAccountHolder(e.target.value)}
-              placeholder="Sesuai buku tabungan"
-              className="w-full rounded-md border border-[#222225] bg-[#18181B] px-3 py-2 text-sm text-[#F4F4F5] placeholder-[#71717A] focus:border-[#34343A] focus:outline-none"
-            />
-          </div>
-
-          <label className="flex items-center gap-2 text-xs text-[#A1A1AA]">
-            <input
-              type="checkbox"
-              checked={isDefault}
-              onChange={(e) => setIsDefault(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-[#34343A] bg-[#18181B] accent-[#10B981]"
-            />
-            Jadikan rekening utama
-          </label>
-
-          {errorMsg && (
-            <div className="flex items-start gap-2 rounded-md border border-[#EF4444]/30 bg-[#18181B] px-3 py-2 text-xs text-[#EF4444]">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="flex w-full items-center justify-center gap-1.5 rounded-md bg-[#F4F4F5] px-4 py-2 text-xs font-semibold text-[#0A0A0B] transition-colors hover:bg-white disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
-            {submitting ? "Menyimpan..." : "Simpan Rekening"}
-          </button>
-        </form>
-      </section>
-
-      <section className="rounded-lg border border-[#222225] bg-[#111113] p-5 lg:col-span-7">
-        <h2 className="mb-4 text-base font-semibold tracking-tight text-[#F4F4F5]">
-          Daftar Rekening Tersimpan
-        </h2>
-
-        {loading ? (
-          <div className="space-y-2">
-            <div className="h-12 animate-pulse rounded-md bg-[#18181B]" />
-            <div className="h-12 animate-pulse rounded-md bg-[#18181B]" />
-          </div>
-        ) : accounts.length === 0 ? (
-          <div className="rounded-md border border-dashed border-[#27272A] p-6 text-center text-xs text-[#71717A]">
-            Belum ada rekening pencairan terdaftar.
+              Masuk
+            </a>
           </div>
         ) : (
-          <div className="divide-y divide-[#222225] border-t border-b border-[#222225]">
-            {accounts.map((acc) => (
-              <div
-                key={acc.id}
-                className="flex items-center justify-between py-3 transition-colors hover:bg-[#141417]"
-              >
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-[#F4F4F5]">
-                      {acc.bank_code}
-                    </span>
-                    <span className="font-mono text-xs tabular-nums text-[#A1A1AA]">
-                      {acc.account_number}
-                    </span>
-                    {acc.is_default && (
-                      <span className="rounded border border-[#10B981]/30 px-1.5 py-0.5 font-mono text-[10px] text-[#10B981]">
-                        DEFAULT
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-[#71717A]">{acc.account_holder}</p>
+          <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+            <section className="rounded-2xl border border-border bg-card p-5 sm:p-6 lg:col-span-5">
+              <div className="flex items-center gap-2.5">
+                <span className="grid size-9 place-items-center rounded-xl bg-primary-soft text-primary-strong">
+                  <Landmark className="size-[18px]" aria-hidden />
+                </span>
+                <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-foreground">
+                  Tambah rekening baru
+                </h2>
+              </div>
+
+              <form onSubmit={handleAdd} className="mt-5 space-y-4">
+                <div>
+                  <label htmlFor="bank" className="text-[13px] font-medium text-foreground">
+                    Bank / e-wallet
+                  </label>
+                  <select
+                    id="bank"
+                    value={bankCode}
+                    onChange={(event) => setBankCode(event.target.value)}
+                    className="mt-2 h-12 w-full rounded-xl border border-border bg-card px-3 font-mono text-[13.5px] text-foreground outline-none transition-colors focus:border-primary focus:ring-4 focus:ring-primary/10"
+                  >
+                    {BANK_OPTIONS.map((bank) => (
+                      <option key={bank} value={bank}>
+                        {bank}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
+                <div>
+                  <label htmlFor="account-number" className="text-[13px] font-medium text-foreground">
+                    Nomor rekening / HP
+                  </label>
+                  <input
+                    id="account-number"
+                    type="text"
+                    required
+                    inputMode="numeric"
+                    pattern="[0-9]{5,25}"
+                    value={accountNumber}
+                    onChange={(event) => setAccountNumber(event.target.value.replace(/[^0-9]/g, ""))}
+                    placeholder="1234567890"
+                    className={`${inputClass} font-mono tabular-nums`}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="account-holder" className="text-[13px] font-medium text-foreground">
+                    Nama pemilik rekening
+                  </label>
+                  <input
+                    id="account-holder"
+                    type="text"
+                    required
+                    minLength={3}
+                    value={accountHolder}
+                    onChange={(event) => setAccountHolder(event.target.value)}
+                    placeholder="Sesuai buku tabungan"
+                    className={inputClass}
+                  />
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={isDefault}
+                    onChange={(event) => setIsDefault(event.target.checked)}
+                    className="size-4 accent-primary"
+                  />
+                  Jadikan rekening utama
+                </label>
+
+                {errorMsg && (
+                  <p
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-danger/25 bg-danger-soft px-3.5 py-2.5 text-[12.5px] text-danger-strong"
+                  >
+                    <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                    <span>{errorMsg}</span>
+                  </p>
+                )}
+
                 <button
-                  type="button"
-                  onClick={() => handleDelete(acc.id)}
-                  className="rounded-md border border-[#222225] p-1.5 text-[#71717A] transition-colors hover:border-[#EF4444]/40 hover:text-[#EF4444]"
-                  title="Hapus rekening"
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex h-12 w-full items-center justify-center gap-1.5 rounded-xl bg-primary text-[14px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px disabled:pointer-events-none disabled:bg-surface-strong disabled:text-subtle-foreground"
                 >
-                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <Plus className="size-4" aria-hidden />
+                  {submitting ? "Menyimpan…" : "Simpan Rekening"}
                 </button>
+              </form>
+            </section>
+
+            <section className="rounded-2xl border border-border bg-card p-5 sm:p-6 lg:col-span-7">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-foreground">
+                  Rekening tersimpan
+                </h2>
+                {!loading && (
+                  <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-subtle-foreground">
+                    {accounts.length} rekening
+                  </span>
+                )}
               </div>
-            ))}
+
+              {loading ? (
+                <div className="mt-5 space-y-2">
+                  <div className="h-16 animate-pulse rounded-xl bg-surface" />
+                  <div className="h-16 animate-pulse rounded-xl bg-surface" />
+                </div>
+              ) : accounts.length === 0 ? (
+                <div className="mt-5 rounded-xl border border-dashed border-border-strong px-6 py-12 text-center">
+                  <p className="text-[13.5px] font-medium text-foreground">Belum ada rekening pencairan</p>
+                  <p className="mt-1 text-[12.5px] text-muted-foreground">
+                    Tambahkan lewat formulir di samping untuk mulai menerima pencairan.
+                  </p>
+                </div>
+              ) : (
+                <ul className="mt-4 divide-y divide-border border-t border-border">
+                  {accounts.map((account) => (
+                    <li key={account.id} className="flex items-center justify-between gap-3 py-4">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-md bg-surface px-2 py-0.5 font-mono text-[11px] font-semibold text-foreground">
+                            {account.bank_code}
+                          </span>
+                          <span className="font-mono text-[13.5px] font-medium tabular-nums text-foreground">
+                            {account.account_number}
+                          </span>
+                          {account.is_default && <StatusPill tone="success">Utama</StatusPill>}
+                        </div>
+                        <p className="mt-1 truncate text-[12.5px] text-muted-foreground">{account.account_holder}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(account.id)}
+                        disabled={busyDeleteId === account.id}
+                        aria-label={`Hapus rekening ${account.bank_code} ${account.account_number}`}
+                        className="grid size-9 shrink-0 place-items-center rounded-lg border border-border text-muted-foreground transition-colors hover:border-danger/40 hover:bg-danger-soft hover:text-danger-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50"
+                      >
+                        <Trash2 className="size-4" aria-hidden />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           </div>
         )}
-      </section>
-    </div>
+      </main>
+    </>
   );
 }

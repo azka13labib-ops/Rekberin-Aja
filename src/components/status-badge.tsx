@@ -1,80 +1,72 @@
+import { cn } from "@/lib/utils";
 import type { PayoutStatus, TransactionStatus } from "@/types/escrow";
 
-const STATUS_META: Record<
-  TransactionStatus,
-  { label: string; dot: string; border: string; text: string }
-> = {
-  PENDING_PAYMENT: {
-    label: "PENDING_PAYMENT",
-    dot: "bg-[#A1A1AA]",
-    border: "border-[#27272A]",
-    text: "text-[#A1A1AA]",
-  },
-  FUNDED: {
-    label: "FUNDED",
-    dot: "bg-[#10B981]",
-    border: "border-[#10B981]/30",
-    text: "text-[#10B981]",
-  },
-  DELIVERED: {
-    label: "DELIVERED",
-    dot: "bg-[#3B82F6]",
-    border: "border-[#3B82F6]/30",
-    text: "text-[#3B82F6]",
-  },
-  DISPUTED: {
-    label: "DISPUTED",
-    dot: "bg-[#EF4444]",
-    border: "border-[#EF4444]/30",
-    text: "text-[#EF4444]",
-  },
-  COMPLETED: {
-    label: "COMPLETED",
-    dot: "bg-[#10B981]",
-    border: "border-[#10B981]/30",
-    text: "text-[#10B981]",
-  },
-  REFUNDED: {
-    label: "REFUNDED",
-    dot: "bg-[#F59E0B]",
-    border: "border-[#F59E0B]/30",
-    text: "text-[#F59E0B]",
-  },
-  CANCELLED: {
-    label: "CANCELLED",
-    dot: "bg-[#71717A]",
-    border: "border-[#27272A]",
-    text: "text-[#71717A]",
-  },
+export type PillTone = "neutral" | "primary" | "success" | "warning" | "danger";
+
+const TONES: Record<PillTone, string> = {
+  neutral: "border-border bg-surface text-muted-foreground",
+  primary: "border-primary/15 bg-primary-soft text-primary-strong",
+  success: "border-success/20 bg-success-soft text-success-strong",
+  warning: "border-warning/20 bg-warning-soft text-warning-strong",
+  danger: "border-danger/20 bg-danger-soft text-danger-strong",
 };
 
-export function StatusBadge({ status }: { status: TransactionStatus }) {
-  const meta = STATUS_META[status];
+export function StatusPill({
+  tone = "neutral",
+  children,
+  dot = true,
+  className,
+}: {
+  tone?: PillTone;
+  children: React.ReactNode;
+  dot?: boolean;
+  className?: string;
+}) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-md border bg-[#111113] px-2 py-0.5 font-mono text-[11px] font-medium ${meta.border} ${meta.text}`}
+      className={cn(
+        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-[3px] text-[10.5px] font-semibold uppercase tracking-[0.07em]",
+        TONES[tone],
+        className
+      )}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-      {meta.label}
+      {dot && <span className="size-1.5 rounded-full bg-current" aria-hidden />}
+      {children}
     </span>
   );
 }
 
-export function PayoutBadge({ status }: { status: PayoutStatus }) {
-  const color =
-    status === "SUCCEEDED"
-      ? "text-[#10B981] border-[#10B981]/30"
-      : status === "FAILED"
-        ? "text-[#EF4444] border-[#EF4444]/30"
-        : status === "PROCESSING"
-          ? "text-[#F59E0B] border-[#F59E0B]/30"
-          : "text-[#71717A] border-[#27272A]";
+const STATUS_META: Record<TransactionStatus, { label: string; tone: PillTone }> = {
+  PENDING_PAYMENT: { label: "Menunggu bayar", tone: "warning" },
+  FUNDED: { label: "Dana ditahan", tone: "primary" },
+  DELIVERED: { label: "Dikirim", tone: "primary" },
+  DISPUTED: { label: "Sengketa", tone: "danger" },
+  COMPLETED: { label: "Selesai", tone: "success" },
+  REFUNDED: { label: "Refund", tone: "neutral" },
+  CANCELLED: { label: "Dibatalkan", tone: "neutral" },
+};
 
+export function StatusBadge({ status, className }: { status: TransactionStatus; className?: string }) {
+  const meta = STATUS_META[status] ?? { label: status, tone: "neutral" as PillTone };
   return (
-    <span
-      className={`inline-flex items-center rounded-md border bg-[#111113] px-2 py-0.5 font-mono text-[11px] ${color}`}
-    >
-      PAYOUT: {status}
-    </span>
+    <StatusPill tone={meta.tone} className={className}>
+      {meta.label}
+    </StatusPill>
+  );
+}
+
+const PAYOUT_META: Record<PayoutStatus, { label: string; tone: PillTone }> = {
+  NOT_STARTED: { label: "Belum dicairkan", tone: "neutral" },
+  PROCESSING: { label: "Diproses", tone: "warning" },
+  SUCCEEDED: { label: "Cair", tone: "success" },
+  FAILED: { label: "Gagal", tone: "danger" },
+};
+
+export function PayoutBadge({ status, className }: { status: PayoutStatus; className?: string }) {
+  const meta = PAYOUT_META[status] ?? { label: status, tone: "neutral" as PillTone };
+  return (
+    <StatusPill tone={meta.tone} className={className}>
+      {meta.label}
+    </StatusPill>
   );
 }

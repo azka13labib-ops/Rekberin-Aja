@@ -3,10 +3,10 @@ export function SandboxBanner() {
   if (!isSandbox) return null;
 
   return (
-    <div className="flex h-8 w-full items-center justify-center border-b border-[#222225] bg-[#111113] px-4">
-      <p className="truncate font-mono text-[11px] uppercase tracking-[0.08em] text-[#A1A1AA]">
-        <span className="mr-2 inline-block h-1.5 w-1.5 rounded-full bg-[#F59E0B] align-middle" />
-        MODE SANDBOX / SIMULASI — BUKAN TRANSAKSI UANG ASLI
+    <div className="flex h-8 w-full items-center justify-center border-b border-warning/20 bg-warning-soft px-4">
+      <p className="truncate font-mono text-[10.5px] font-medium uppercase tracking-[0.12em] text-warning-strong">
+        <span className="mr-2 inline-block size-1.5 rounded-full bg-warning-accent align-middle" aria-hidden />
+        Mode sandbox / simulasi — bukan transaksi uang asli
       </p>
     </div>
   );

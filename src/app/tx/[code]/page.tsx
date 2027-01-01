@@ -4,23 +4,29 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   AlertTriangle,
+  ArrowRight,
+  BadgeCheck,
   Check,
-  Copy,
   FileText,
+  Flag,
   Lock,
   Paperclip,
   Send,
   ShieldAlert,
+  Snowflake,
+  TimerReset,
+  Zap,
 } from "lucide-react";
+import { DealHeader } from "@/components/deal/deal-header";
+import { DealStepper } from "@/components/deal/stepper";
+import { Lightbox } from "@/components/lightbox";
+import { PayoutBadge, StatusBadge, StatusPill } from "@/components/status-badge";
+import { formatDateTimeLabel, formatRupiah, formatTimeLabel } from "@/lib/format";
 import { createClient } from "@/lib/supabase/client";
-import { formatRupiah } from "@/lib/fee-calculator";
-import { PayoutBadge, StatusBadge } from "@/components/status-badge";
-import type {
-  DisputeRecord,
-  EscrowTransaction,
-  TransactionMessage,
-} from "@/types/escrow";
+import { cn } from "@/lib/utils";
+import type { DisputeRecord, EscrowTransaction, TransactionMessage } from "@/types/escrow";
 
 type ViewerRole = "SELLER" | "BUYER" | "ADMIN" | "GUEST";
 
@@ -30,14 +36,17 @@ const CHECKLIST_ITEMS = [
   "2FA lama sudah dimatikan & seluruh sesi perangkat lain sudah logout",
 ];
 
-function formatCountdown(targetIso: string | null): string | null {
-  if (!targetIso) return null;
-  const diff = new Date(targetIso).getTime() - Date.now();
-  if (diff <= 0) return "00:00:00";
-  const hrs = Math.floor(diff / 3_600_000);
-  const mins = Math.floor((diff % 3_600_000) / 60_000);
-  const secs = Math.floor((diff % 60_000) / 1_000);
-  return [hrs, mins, secs].map((n) => String(n).padStart(2, "0")).join(":");
+const BEARER_NOTE: Record<EscrowTransaction["fee_bearer"], string> = {
+  BUYER: "Ditanggung pembeli",
+  SELLER: "Ditanggung penjual",
+  SPLIT: "Dibagi rata 50:50",
+};
+
+function roleLabel(role: ViewerRole): string {
+  if (role === "SELLER") return "Penjual";
+  if (role === "BUYER") return "Pembeli";
+  if (role === "ADMIN") return "Admin";
+  return "Tamu";
 }
 
 export default function TransactionRoomPage() {
@@ -51,35 +60,19 @@ export default function TransactionRoomPage() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
 
-  // Action states
   const [busyAction, setBusyAction] = useState(false);
-  const [checklist, setChecklist] = useState<[boolean, boolean, boolean]>([
-    false,
-    false,
-    false,
-  ]);
+  const [checklist, setChecklist] = useState<[boolean, boolean, boolean]>([false, false, false]);
   const [showDisputeForm, setShowDisputeForm] = useState(false);
   const [disputeReason, setDisputeReason] = useState("");
 
-  // Chat states
   const [chatInput, setChatInput] = useState("");
   const [sendingMsg, setSendingMsg] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
-  const [pendingAttachment, setPendingAttachment] = useState<{
-    url: string;
-    name: string;
-  } | null>(null);
+  const [pendingAttachment, setPendingAttachment] = useState<{ url: string; name: string } | null>(null);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
-
-  // Countdown tick
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 1000);
-    return () => clearInterval(id);
-  }, []);
+  const feedRef = useRef<HTMLDivElement | null>(null);
 
   const fetchRoom = useCallback(async () => {
     try {
@@ -94,12 +87,10 @@ export default function TransactionRoomPage() {
         };
         error?: { message: string };
       };
-
       if (!res.ok || !json.ok || !json.data) {
         setErrorMsg(json.error?.message ?? "Gagal memuat room transaksi");
         return;
       }
-
       setTx(json.data.transaction);
       setMessages(json.data.messages);
       setDispute(json.data.dispute);
@@ -116,84 +107,41 @@ export default function TransactionRoomPage() {
     void fetchRoom();
   }, [fetchRoom]);
 
-  // Supabase Realtime subscription untuk chat & perubahan status transaksi
   useEffect(() => {
     if (!tx?.id || viewerRole === "GUEST") return;
-
     const supabase = createClient();
     const channel = supabase
       .channel(`room:${tx.id}`)
       .on(
         "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "transaction_messages",
-          filter: `transaction_id=eq.${tx.id}`,
-        },
+        { event: "INSERT", schema: "public", table: "transaction_messages", filter: `transaction_id=eq.${tx.id}` },
         (payload) => {
           const newMsg = payload.new as TransactionMessage;
-          setMessages((prev) =>
-            prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg]
-          );
+          setMessages((prev) => (prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg]));
         }
       )
       .on(
         "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "transactions",
-          filter: `id=eq.${tx.id}`,
-        },
+        { event: "UPDATE", schema: "public", table: "transactions", filter: `id=eq.${tx.id}` },
         () => {
           void fetchRoom();
         }
       )
       .subscribe();
-
     return () => {
       void supabase.removeChannel(channel);
     };
   }, [tx?.id, viewerRole, fetchRoom]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const node = feedRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
   }, [messages.length]);
 
-  const checkedCount = useMemo(
-    () => checklist.filter(Boolean).length,
-    [checklist]
-  );
-  const allChecked = checkedCount === 3;
+  const checkedCount = useMemo(() => checklist.filter(Boolean).length, [checklist]);
+  const allChecked = checkedCount === CHECKLIST_ITEMS.length;
 
-  const activeCountdown = useMemo(() => {
-    if (!tx) return null;
-    if (tx.status === "PENDING_PAYMENT") {
-      return {
-        label: "Kedaluwarsa dalam",
-        value: formatCountdown(tx.expires_at),
-      };
-    }
-    if (tx.status === "DELIVERED" && tx.auto_release_at) {
-      return {
-        label: "Auto-Release dalam",
-        value: formatCountdown(tx.auto_release_at),
-      };
-    }
-    return null;
-  }, [tx]);
-
-  async function copyShareLink() {
-    await navigator.clipboard.writeText(window.location.href);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  }
-
-  async function runAction(
-    endpoint: string,
-    payload?: Record<string, unknown>
-  ) {
+  async function runAction(endpoint: string, payload?: Record<string, unknown>) {
     setActionError(null);
     setBusyAction(true);
     try {
@@ -202,10 +150,7 @@ export default function TransactionRoomPage() {
         headers: { "Content-Type": "application/json" },
         body: payload ? JSON.stringify(payload) : undefined,
       });
-      const json = (await res.json()) as {
-        ok: boolean;
-        error?: { message: string };
-      };
+      const json = (await res.json()) as { ok: boolean; error?: { message: string } };
       if (!res.ok || !json.ok) {
         setActionError(json.error?.message ?? "Aksi gagal diproses");
         return;
@@ -218,19 +163,15 @@ export default function TransactionRoomPage() {
     }
   }
 
-  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+  async function handleFileSelect(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
     if (!file) return;
     setActionError(null);
     setUploadingFile(true);
-
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch(`/api/tx/${txCode}/evidence`, {
-        method: "POST",
-        body: form,
-      });
+      const res = await fetch(`/api/tx/${txCode}/evidence`, { method: "POST", body: form });
       const json = (await res.json()) as {
         ok: boolean;
         data?: { attachmentUrl: string; attachmentName: string };
@@ -240,22 +181,18 @@ export default function TransactionRoomPage() {
         setActionError(json.error?.message ?? "Gagal mengunggah lampiran");
         return;
       }
-      setPendingAttachment({
-        url: json.data.attachmentUrl,
-        name: json.data.attachmentName,
-      });
+      setPendingAttachment({ url: json.data.attachmentUrl, name: json.data.attachmentName });
     } finally {
       setUploadingFile(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   }
 
-  async function handleSendMessage(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSendMessage(event: React.FormEvent) {
+    event.preventDefault();
     if (!chatInput.trim() && !pendingAttachment) return;
     setSendingMsg(true);
     setActionError(null);
-
     try {
       const res = await fetch(`/api/tx/${txCode}/messages`, {
         method: "POST",
@@ -278,9 +215,7 @@ export default function TransactionRoomPage() {
       setChatInput("");
       setPendingAttachment(null);
       const sentMsg = json.data.message;
-      setMessages((prev) =>
-        prev.some((m) => m.id === sentMsg.id) ? prev : [...prev, sentMsg]
-      );
+      setMessages((prev) => (prev.some((m) => m.id === sentMsg.id) ? prev : [...prev, sentMsg]));
     } finally {
       setSendingMsg(false);
     }
@@ -288,11 +223,14 @@ export default function TransactionRoomPage() {
 
   if (loading) {
     return (
-      <div className="space-y-4">
-        <div className="h-16 animate-pulse rounded-lg border border-[#222225] bg-[#111113]" />
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="h-96 animate-pulse rounded-lg border border-[#222225] bg-[#111113] lg:col-span-5" />
-          <div className="h-96 animate-pulse rounded-lg border border-[#222225] bg-[#111113] lg:col-span-7" />
+      <div className="min-h-dvh bg-background">
+        <div className="h-14 border-b border-border" />
+        <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6">
+          <div className="h-8 w-full max-w-md animate-pulse rounded-lg bg-surface" />
+          <div className="mt-6 grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
+            <div className="h-[520px] animate-pulse rounded-2xl border border-border bg-surface" />
+            <div className="h-[420px] animate-pulse rounded-2xl border border-border bg-surface" />
+          </div>
         </div>
       </div>
     );
@@ -300,512 +238,604 @@ export default function TransactionRoomPage() {
 
   if (errorMsg || !tx) {
     return (
-      <div className="mx-auto max-w-lg rounded-lg border border-[#EF4444]/30 bg-[#111113] p-6 text-center">
-        <p className="text-sm font-medium text-[#EF4444]">
-          {errorMsg ?? "Room transaksi tidak ditemukan"}
-        </p>
-        <Link
-          href="/dashboard"
-          className="mt-4 inline-block rounded-md border border-[#222225] bg-[#18181B] px-3 py-1.5 text-xs text-[#F4F4F5]"
-        >
-          Kembali ke Dashboard
-        </Link>
+      <div className="min-h-dvh bg-background">
+        <div className="mx-auto flex max-w-lg flex-col items-center px-4 py-24 text-center">
+          <span className="grid size-12 place-items-center rounded-2xl bg-danger-soft text-danger-strong">
+            <AlertCircle className="size-5" aria-hidden />
+          </span>
+          <p className="mt-4 text-[16px] font-semibold text-foreground">
+            {errorMsg ?? "Room transaksi tidak ditemukan"}
+          </p>
+          <p className="mt-1.5 text-[13.5px] text-muted-foreground">
+            Periksa kembali kode room atau minta penjual mengirim ulang link-nya.
+          </p>
+          <Link
+            href="/dashboard"
+            className="mt-5 inline-flex h-10 items-center rounded-xl border border-border-strong bg-card px-4 text-[13.5px] font-semibold text-foreground transition-colors hover:bg-surface"
+          >
+            Kembali ke Dasbor
+          </Link>
+        </div>
       </div>
     );
   }
 
-  const stepIndex =
-    tx.status === "PENDING_PAYMENT"
-      ? 1
+  const currentStep =
+    tx.status === "PENDING_PAYMENT" || tx.status === "CANCELLED"
+      ? 0
       : tx.status === "FUNDED"
-        ? 2
-        : tx.status === "DELIVERED" || tx.status === "DISPUTED"
-          ? 3
-          : 4;
-
+        ? 1
+        : tx.status === "DELIVERED" || tx.status === "DISPUTED" || tx.status === "REFUNDED"
+          ? 2
+          : 3;
+  const frozen = tx.status === "DISPUTED";
+  const finished = tx.status === "COMPLETED";
   const chatActive = ["FUNDED", "DELIVERED", "DISPUTED"].includes(tx.status);
+  const canDispute = (tx.status === "FUNDED" || tx.status === "DELIVERED") && (viewerRole === "SELLER" || viewerRole === "BUYER");
+
+  const shareUrl = typeof window === "undefined" ? "" : `${window.location.origin}/tx/${tx.tx_code}`;
 
   return (
-    <div className="space-y-5">
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#222225] bg-[#111113] px-4 py-3">
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-sm font-semibold tracking-tight text-[#F4F4F5]">
-            {tx.tx_code}
-          </span>
-          <button
-            type="button"
-            onClick={copyShareLink}
-            className="inline-flex items-center gap-1 rounded border border-[#222225] bg-[#18181B] px-2 py-1 font-mono text-[11px] text-[#A1A1AA] hover:border-[#34343A] hover:text-[#F4F4F5]"
-          >
-            {copied ? (
-              <>
-                <Check className="h-3 w-3 text-[#10B981]" strokeWidth={1.5} />
-                Tersalin
-              </>
-            ) : (
-              <>
-                <Copy className="h-3 w-3" strokeWidth={1.5} />
-                Salin Link
-              </>
-            )}
-          </button>
-          <StatusBadge status={tx.status} />
+    <div className="min-h-dvh bg-background">
+      <DealHeader
+        code={tx.tx_code}
+        shareUrl={shareUrl}
+        status={tx.status}
+        expiresAt={tx.expires_at}
+        autoReleaseAt={tx.auto_release_at}
+      />
+
+      <div className="mx-auto w-full max-w-6xl px-4 sm:px-6">
+        <div className="border-b border-border pb-4 pt-6">
+          <DealStepper current={currentStep} frozen={frozen} finished={finished} />
         </div>
 
-        <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#71717A]">
-          PERAN: {viewerRole}
-        </span>
-      </div>
-
-      {/* Horizontal Stepper 01-04 */}
-      <div className="grid grid-cols-4 gap-2 rounded-lg border border-[#222225] bg-[#111113] p-3 font-mono text-[11px]">
-        {[
-          { num: "01", label: "Dibuat" },
-          { num: "02", label: "Dibayar" },
-          { num: "03", label: "Dikirim" },
-          { num: "04", label: "Selesai" },
-        ].map((step, idx) => {
-          const active = idx + 1 <= stepIndex && tx.status !== "CANCELLED";
-          return (
-            <div
-              key={step.num}
-              className={`flex items-center gap-2 border-t-2 pt-2 ${
-                active
-                  ? "border-[#10B981] text-[#F4F4F5]"
-                  : "border-[#222225] text-[#71717A]"
-              }`}
-            >
-              <span>{step.num}</span>
-              <span className="truncate">{step.label}</span>
+        <div className="grid gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-6">
+          {/* Feed: audit log & chat */}
+          <section className="order-2 flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card lg:order-1 lg:sticky lg:top-20 lg:h-[calc(100dvh-7rem)]">
+            <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">
+              <div className="min-w-0">
+                <h2 className="text-[14.5px] font-semibold tracking-[-0.01em] text-foreground">
+                  Log deal &amp; bukti
+                </h2>
+                <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
+                  Percakapan, bukti, dan kejadian sistem — berurutan dan tidak dapat diubah.
+                </p>
+              </div>
+              <StatusPill tone="neutral" dot={false} className="hidden shrink-0 sm:inline-flex">
+                Append-only
+              </StatusPill>
             </div>
-          );
-        })}
-      </div>
 
-      {/* Main Split Grid */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-        {/* Panel Kiri: Sticky Receipt & Control Deck */}
-        <section className="space-y-4 lg:sticky lg:top-20 lg:col-span-5">
-          <div className="rounded-lg border border-[#222225] bg-[#111113] p-5">
-            <h1 className="text-base font-semibold tracking-tight text-[#F4F4F5]">
-              {tx.title}
-            </h1>
-            {tx.description && (
-              <p className="mt-1 text-xs leading-relaxed text-[#A1A1AA]">
-                {tx.description}
+            <div ref={feedRef} className="min-h-[220px] flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
+              {viewerRole === "GUEST" ? (
+                <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 text-center">
+                  <Lock className="size-5 text-subtle-foreground" aria-hidden />
+                  <p className="max-w-xs text-[13px] leading-relaxed text-muted-foreground">
+                    Log &amp; ruang chat terkunci. Hanya penjual, pembeli, dan admin yang dapat mengakses.
+                  </p>
+                </div>
+              ) : messages.length === 0 ? (
+                <div className="flex h-full min-h-[200px] items-center justify-center text-center text-[13px] text-muted-foreground">
+                  Belum ada aktivitas di ruang transaksi ini.
+                </div>
+              ) : (
+                messages.map((msg) =>
+                  msg.is_system_log ? (
+                    <div
+                      key={msg.id}
+                      className="flex items-start gap-2.5 border-l-2 border-border-strong py-0.5 pl-3 font-mono text-[11px] leading-relaxed text-muted-foreground"
+                    >
+                      <span className="shrink-0 tabular-nums text-subtle-foreground">
+                        {formatTimeLabel(msg.created_at)}
+                      </span>
+                      <span>[SYS] {msg.message}</span>
+                    </div>
+                  ) : (
+                    <div key={msg.id} className="rounded-xl border border-border bg-surface px-3.5 py-3">
+                      <div className="mb-1.5 flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-[0.1em] text-subtle-foreground">
+                        <span>
+                          {msg.sender_id === tx.seller_id
+                            ? "Penjual"
+                            : msg.sender_id === tx.buyer_id
+                              ? "Pembeli"
+                              : "Admin"}
+                        </span>
+                        <span className="tabular-nums">{formatTimeLabel(msg.created_at)}</span>
+                      </div>
+                      <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-foreground">{msg.message}</p>
+                      {msg.attachment_url &&
+                        (msg.attachment_url.match(/\.(png|jpe?g|webp|gif)(\?|$)/i) ? (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxSrc(msg.attachment_url)}
+                            className="mt-2.5 block overflow-hidden rounded-lg border border-border bg-card text-left transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={msg.attachment_url}
+                              alt={msg.attachment_name ?? "Lampiran bukti"}
+                              className="max-h-56 w-auto max-w-full object-contain"
+                            />
+                            <span className="flex items-center gap-1.5 border-t border-border px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+                              <FileText className="size-3" aria-hidden />
+                              {msg.attachment_name ?? "Lampiran bukti"}
+                            </span>
+                          </button>
+                        ) : (
+                          <a
+                            href={msg.attachment_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 font-mono text-[11.5px] text-primary-strong transition-colors hover:border-primary/30"
+                          >
+                            <FileText className="size-3.5" aria-hidden />
+                            {msg.attachment_name ?? "Lampiran bukti"}
+                          </a>
+                        ))}
+                    </div>
+                  )
+                )
+              )}
+            </div>
+
+            <div className="border-t border-border p-3.5 sm:px-5">
+              {pendingAttachment && (
+                <div className="mb-2.5 flex items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary-soft px-3 py-1.5 font-mono text-[11.5px] text-primary-strong">
+                  <span className="truncate">Lampiran siap kirim: {pendingAttachment.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPendingAttachment(null)}
+                    className="shrink-0 font-sans text-[11.5px] font-medium text-primary-strong underline-offset-2 hover:underline"
+                  >
+                    Batal
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleSendMessage} className="flex items-center gap-2">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,application/pdf"
+                  onChange={handleFileSelect}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={!chatActive || uploadingFile || viewerRole === "GUEST"}
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Unggah bukti (maks 5 MB)"
+                  className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <Paperclip className="size-4" aria-hidden />
+                </button>
+
+                <input
+                  type="text"
+                  disabled={!chatActive || viewerRole === "GUEST"}
+                  value={chatInput}
+                  onChange={(event) => setChatInput(event.target.value)}
+                  placeholder={
+                    chatActive
+                      ? "Tulis pesan atau data akun…"
+                      : viewerRole === "GUEST"
+                        ? "Masuk sebagai pembeli untuk bergabung"
+                        : "Chat aktif setelah pembayaran terverifikasi"
+                  }
+                  aria-label="Tulis pesan"
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-border bg-surface px-3.5 text-[13.5px] text-foreground outline-none transition-colors placeholder:text-subtle-foreground focus:border-primary focus:bg-card focus:ring-4 focus:ring-primary/10 disabled:opacity-60"
+                />
+
+                <button
+                  type="submit"
+                  disabled={!chatActive || sendingMsg || viewerRole === "GUEST" || uploadingFile}
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-[13px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:bg-surface-strong disabled:text-subtle-foreground"
+                >
+                  <Send className="size-3.5" aria-hidden />
+                  <span className="hidden sm:inline">Kirim</span>
+                </button>
+              </form>
+
+              <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.1em] text-subtle-foreground">
+                Append-only — pesan &amp; lampiran tidak dapat diubah atau dihapus
               </p>
-            )}
-
-            <div className="mt-4 space-y-2 border-t border-dashed border-[#27272A] pt-4 font-mono text-xs">
-              <div className="flex justify-between text-[#A1A1AA]">
-                <span>Harga Barang</span>
-                <span className="tabular-nums">
-                  {formatRupiah(Number(tx.item_amount))}
-                </span>
-              </div>
-              <div className="flex justify-between text-[#A1A1AA]">
-                <span>Biaya Layanan ({tx.fee_bearer})</span>
-                <span className="tabular-nums">
-                  {formatRupiah(Number(tx.admin_fee))}
-                </span>
-              </div>
-              <div className="flex justify-between border-t border-dashed border-[#27272A] pt-2 text-[#F4F4F5]">
-                <span>Total Bayar Buyer</span>
-                <span className="tabular-nums font-semibold">
-                  {formatRupiah(Number(tx.buyer_total))}
-                </span>
-              </div>
-              <div className="flex justify-between text-[#10B981]">
-                <span>Net Terima Seller</span>
-                <span className="tabular-nums font-semibold">
-                  {formatRupiah(Number(tx.seller_net))}
-                </span>
-              </div>
             </div>
+          </section>
 
-            {activeCountdown && (
-              <div className="mt-4 flex items-center justify-between rounded-md border border-[#222225] bg-[#0A0A0B] px-3 py-2 font-mono text-xs">
-                <span className="text-[#71717A]">{activeCountdown.label}</span>
-                <span className="tabular-nums font-semibold text-[#F59E0B]">
-                  {activeCountdown.value}
+          {/* Escrow slip */}
+          <aside className="order-1 lg:order-2 lg:sticky lg:top-20">
+            <section aria-label="Ringkasan escrow" className="rounded-2xl border border-border bg-card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <StatusPill tone="primary" dot={false}>
+                    {BEARER_NOTE[tx.fee_bearer]}
+                  </StatusPill>
+                  <StatusBadge status={tx.status} />
+                </div>
+                <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.1em] text-subtle-foreground">
+                  {tx.payout_mode === "HOLD_GARANSI" ? (
+                    <TimerReset className="size-3" aria-hidden />
+                  ) : (
+                    <Zap className="size-3" aria-hidden />
+                  )}
+                  {tx.payout_mode === "HOLD_GARANSI" ? `Hold ${tx.hold_hours} jam` : "Cair instan"}
                 </span>
               </div>
-            )}
 
-            {tx.status === "DISPUTED" && (
-              <div className="mt-4 flex items-start gap-2 rounded-md border border-[#EF4444]/40 bg-[#18181B] px-3 py-2.5 text-xs text-[#EF4444]">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
-                <div>
-                  <p className="font-semibold">Mediasi Admin — Timer Beku</p>
-                  {dispute && (
-                    <p className="mt-0.5 text-[#A1A1AA]">
-                      Alasan: {dispute.reason}
+              <h1 className="mt-3 text-[18px] font-semibold leading-snug tracking-[-0.015em] text-foreground">
+                {tx.title}
+              </h1>
+              {tx.description && (
+                <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">{tx.description}</p>
+              )}
+
+              <p className="mt-4 font-mono text-[10px] uppercase tracking-[0.16em] text-subtle-foreground">
+                {tx.status === "COMPLETED" ? "Total dana dicairkan" : "Total bayar pembeli"}
+              </p>
+              <p className="mt-1 font-mono text-[32px] font-semibold leading-none tracking-[-0.02em] tabular-nums text-foreground">
+                {formatRupiah(Number(tx.buyer_total))}
+              </p>
+
+              <dl className="mt-4 space-y-2 border-t border-border pt-4 text-[13px]">
+                <div className="flex items-baseline justify-between gap-3">
+                  <dt className="text-muted-foreground">Harga barang</dt>
+                  <dd className="font-mono font-medium tabular-nums text-foreground">
+                    {formatRupiah(Number(tx.item_amount))}
+                  </dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <dt className="text-muted-foreground">
+                    Biaya admin
+                    <span className="ml-1 text-[11px] text-subtle-foreground">
+                      · {BEARER_NOTE[tx.fee_bearer].toLowerCase()}
+                    </span>
+                  </dt>
+                  <dd className="font-mono font-medium tabular-nums text-foreground">
+                    {formatRupiah(Number(tx.admin_fee))}
+                  </dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-3 border-t border-dashed border-border-strong pt-2.5">
+                  <dt className="font-medium text-foreground">Net seller</dt>
+                  <dd className="font-mono font-semibold tabular-nums text-success-strong">
+                    {formatRupiah(Number(tx.seller_net))}
+                  </dd>
+                </div>
+              </dl>
+
+              {actionError && (
+                <p
+                  role="alert"
+                  className="mt-4 flex items-start gap-2 rounded-xl border border-danger/25 bg-danger-soft px-3.5 py-2.5 text-[12.5px] text-danger-strong"
+                >
+                  <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                  <span>{actionError}</span>
+                </p>
+              )}
+
+              {/* Checklist serah terima */}
+              {tx.status === "DELIVERED" && (
+                <div className="mt-5 border-t border-border pt-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-[13.5px] font-semibold text-foreground">Checklist serah terima</h2>
+                    <span
+                      className={cn(
+                        "rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
+                        allChecked ? "bg-primary-soft text-primary-strong" : "bg-surface-strong text-muted-foreground"
+                      )}
+                    >
+                      {checkedCount}/3
+                    </span>
+                  </div>
+                  <ul className="-mx-2 mt-1.5">
+                    {CHECKLIST_ITEMS.map((item, index) => {
+                      const checked = checklist[index];
+                      const locked = viewerRole !== "BUYER";
+                      return (
+                        <li key={item}>
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={checked}
+                            disabled={locked}
+                            onClick={() =>
+                              setChecklist((prev) => {
+                                const next: [boolean, boolean, boolean] = [...prev];
+                                next[index] = !next[index];
+                                return next;
+                              })
+                            }
+                            className={cn(
+                              "flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none",
+                              locked && "opacity-70"
+                            )}
+                          >
+                            <span
+                              aria-hidden
+                              className={cn(
+                                "mt-px grid size-[18px] shrink-0 place-items-center rounded-[5px] border transition-colors",
+                                checked ? "border-primary bg-primary text-primary-foreground" : "border-border-strong bg-card"
+                              )}
+                            >
+                              {checked && <Check className="size-3" strokeWidth={3.2} />}
+                            </span>
+                            <span
+                              className={cn(
+                                "text-[13px] leading-snug",
+                                checked ? "text-foreground" : "text-muted-foreground"
+                              )}
+                            >
+                              {item}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              {/* Aksi kontekstual */}
+              <div className="mt-5 border-t border-border pt-5">
+                {tx.status === "PENDING_PAYMENT" && viewerRole === "GUEST" && (
+                  <div className="space-y-3">
+                    <p className="text-[13px] leading-relaxed text-muted-foreground">
+                      Masuk atau daftar untuk bergabung sebagai pembeli di room ini.
                     </p>
-                  )}
-                </div>
-              </div>
-            )}
+                    <Link
+                      href={`/auth?next=/tx/${tx.tx_code}`}
+                      className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    >
+                      Masuk untuk gabung
+                      <ArrowRight className="size-4" aria-hidden />
+                    </Link>
+                    {!tx.buyer_id && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => runAction(`/api/tx/${tx.tx_code}`)}
+                        className="inline-flex h-11 w-full items-center justify-center rounded-xl border border-border-strong bg-card text-[13.5px] font-semibold text-foreground transition-colors hover:bg-surface disabled:opacity-50"
+                      >
+                        {busyAction ? "Memproses…" : "Gabung room tanpa akun"}
+                      </button>
+                    )}
+                  </div>
+                )}
 
-            {tx.status === "COMPLETED" && (
-              <div className="mt-4 space-y-2 rounded-md border border-[#222225] bg-[#0A0A0B] p-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-[11px] text-[#71717A]">
-                    STATUS PENCAIRAN
-                  </span>
-                  <PayoutBadge status={tx.payout_status} />
-                </div>
-                {tx.payout_status === "FAILED" && (
-                  <p className="text-xs text-[#F59E0B]">
-                    Transaksi selesai! Pencairan sedang dalam penanganan
-                    prioritas tim kami — dana Anda 100% aman.
+                {tx.status === "PENDING_PAYMENT" && viewerRole === "BUYER" && (
+                  <>
+                    {tx.pg_payment_url?.includes("sim_pay=1") ? (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => runAction(`/api/tx/${tx.tx_code}/simulate-pay`)}
+                        className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50"
+                      >
+                        {busyAction
+                          ? "Memverifikasi…"
+                          : `Simulasi bayar lunas (${formatRupiah(Number(tx.buyer_total))})`}
+                      </button>
+                    ) : (
+                      <a
+                        href={tx.pg_payment_url ?? "#"}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong"
+                      >
+                        Bayar sekarang ({formatRupiah(Number(tx.buyer_total))})
+                      </a>
+                    )}
+                    <p className="mt-3 text-[12px] leading-relaxed text-muted-foreground">
+                      Tagihan berakhir sesuai hitung mundur di atas. Dana otomatis masuk escrow setelah pembayaran
+                      terverifikasi.
+                    </p>
+                  </>
+                )}
+
+                {tx.status === "PENDING_PAYMENT" && viewerRole === "SELLER" && (
+                  <p className="text-[13px] leading-relaxed text-muted-foreground">
+                    Bagikan link room ini ke pembeli. Jangan serahkan akun sebelum status berubah menjadi{" "}
+                    <span className="font-mono text-[12px] font-semibold text-primary-strong">Dana ditahan</span>.
                   </p>
                 )}
-              </div>
-            )}
-          </div>
 
-          {/* Contextual Action Deck */}
-          <div className="space-y-3 rounded-lg border border-[#222225] bg-[#111113] p-5">
-            {actionError && (
-              <div className="rounded-md border border-[#EF4444]/30 bg-[#18181B] px-3 py-2 text-xs text-[#EF4444]">
-                {actionError}
-              </div>
-            )}
-
-            {tx.status === "PENDING_PAYMENT" && viewerRole === "GUEST" && (
-              <div className="space-y-3">
-                <p className="text-xs text-[#A1A1AA]">
-                  Masuk atau daftar untuk bergabung sebagai Pembeli di room ini.
-                </p>
-                <div className="flex gap-2">
-                  <Link
-                    href={`/auth?next=/tx/${tx.tx_code}`}
-                    className="flex-1 rounded-md bg-[#F4F4F5] px-3 py-2 text-center text-xs font-semibold text-[#0A0A0B] hover:bg-white"
-                  >
-                    Masuk untuk Gabung
-                  </Link>
-                  {!tx.buyer_id && (
-                    <button
-                      type="button"
-                      disabled={busyAction}
-                      onClick={() => runAction(`/api/tx/${tx.tx_code}`)}
-                      className="rounded-md border border-[#34343A] bg-[#18181B] px-3 py-2 text-xs font-medium text-[#F4F4F5] hover:bg-[#222225]"
-                    >
-                      Gabung Room
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {tx.status === "PENDING_PAYMENT" && viewerRole === "BUYER" && (
-              <div className="space-y-2.5">
-                {tx.pg_payment_url?.includes("sim_pay=1") ? (
+                {tx.status === "FUNDED" && viewerRole === "SELLER" && (
                   <button
                     type="button"
                     disabled={busyAction}
-                    onClick={() =>
-                      runAction(`/api/tx/${tx.tx_code}/simulate-pay`)
-                    }
-                    className="w-full rounded-md bg-[#10B981] px-4 py-2.5 text-xs font-semibold text-[#052E16] transition-colors hover:bg-[#34D399] disabled:opacity-50"
+                    onClick={() => runAction(`/api/tx/${tx.tx_code}/deliver`)}
+                    className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50"
                   >
-                    {busyAction
-                      ? "Memverifikasi..."
-                      : `Simulasi Bayar Lunas (${formatRupiah(Number(tx.buyer_total))})`}
+                    {busyAction ? "Memproses…" : "Tandai akun / jasa dikirim"}
                   </button>
-                ) : (
-                  <a
-                    href={tx.pg_payment_url ?? "#"}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="block w-full rounded-md bg-[#10B981] px-4 py-2.5 text-center text-xs font-semibold text-[#052E16] transition-colors hover:bg-[#34D399]"
-                  >
-                    Bayar Sekarang ({formatRupiah(Number(tx.buyer_total))})
-                  </a>
                 )}
-              </div>
-            )}
 
-            {tx.status === "PENDING_PAYMENT" && viewerRole === "SELLER" && (
-              <p className="text-xs text-[#A1A1AA]">
-                Bagikan link room ini ke Pembeli. Jangan serahkan akun sebelum
-                status berubah menjadi <code className="font-mono text-[#10B981]">FUNDED</code>.
-              </p>
-            )}
+                {tx.status === "FUNDED" && viewerRole === "BUYER" && (
+                  <p className="text-[13px] leading-relaxed text-muted-foreground">
+                    Dana sudah aman di escrow. Menunggu penjual mengirim data akun/jasa di ruang chat.
+                  </p>
+                )}
 
-            {tx.status === "FUNDED" && viewerRole === "SELLER" && (
-              <button
-                type="button"
-                disabled={busyAction}
-                onClick={() => runAction(`/api/tx/${tx.tx_code}/deliver`)}
-                className="w-full rounded-md bg-[#F4F4F5] px-4 py-2.5 text-xs font-semibold text-[#0A0A0B] transition-colors hover:bg-white disabled:opacity-50"
-              >
-                {busyAction ? "Memproses..." : "Tandai Akun / Jasa Dikirim"}
-              </button>
-            )}
-
-            {tx.status === "FUNDED" && viewerRole === "BUYER" && (
-              <p className="text-xs text-[#A1A1AA]">
-                Dana sudah aman di Escrow. Menunggu Penjual mengirimkan data
-                akun/jasa di ruang chat di sebelah kanan.
-              </p>
-            )}
-
-            {/* Checklist Serah Terima Wajib (3 Centang) untuk Buyer saat DELIVERED */}
-            {tx.status === "DELIVERED" && viewerRole === "BUYER" && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#F4F4F5]">
-                    Checklist Serah Terima Wajib
-                  </span>
-                  <span className="font-mono text-[11px] text-[#10B981]">
-                    {checkedCount}/3
-                  </span>
-                </div>
-
-                <div className="space-y-2">
-                  {CHECKLIST_ITEMS.map((label, idx) => (
-                    <label
-                      key={label}
-                      className="flex cursor-pointer items-start gap-2.5 rounded-md border border-[#222225] bg-[#18181B] p-2.5 text-xs text-[#A1A1AA] transition-colors hover:border-[#34343A]"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checklist[idx]}
-                        onChange={() => {
-                          const next: [boolean, boolean, boolean] = [
-                            ...checklist,
-                          ] as [boolean, boolean, boolean];
-                          next[idx] = !next[idx];
-                          setChecklist(next);
-                        }}
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#10B981]"
-                      />
-                      <span>{label}</span>
-                    </label>
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  disabled={!allChecked || busyAction}
-                  onClick={() =>
-                    runAction(`/api/tx/${tx.tx_code}/complete`, {
-                      checklistConfirmed: true,
-                      idempotencyKey: crypto.randomUUID(),
-                    })
-                  }
-                  className="flex w-full items-center justify-center gap-2 rounded-md bg-[#10B981] px-4 py-2.5 text-xs font-semibold text-[#052E16] transition-colors hover:bg-[#34D399] disabled:cursor-not-allowed disabled:bg-[#18181B] disabled:text-[#71717A]"
-                >
-                  {!allChecked && <Lock className="h-3.5 w-3.5" strokeWidth={1.5} />}
-                  {busyAction
-                    ? "Mencairkan Dana..."
-                    : "Done & Cairkan Dana ke Penjual"}
-                </button>
-              </div>
-            )}
-
-            {tx.status === "DELIVERED" && viewerRole === "SELLER" && (
-              <p className="text-xs text-[#A1A1AA]">
-                Menunggu Pembeli menyelesaikan checklist keamanan & menekan
-                tombol Done, atau cair otomatis saat countdown berakhir.
-              </p>
-            )}
-
-            {/* Tombol & Form Komplain / Dispute */}
-            {(tx.status === "FUNDED" || tx.status === "DELIVERED") &&
-              (viewerRole === "SELLER" || viewerRole === "BUYER") && (
-                <div className="border-t border-[#222225] pt-3">
-                  {!showDisputeForm ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowDisputeForm(true)}
-                      className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#EF4444]/30 bg-[#18181B] px-3 py-2 text-xs font-medium text-[#EF4444] hover:border-[#EF4444]/60"
-                    >
-                      <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.5} />
-                      Ajukan Komplain / Dispute
-                    </button>
-                  ) : (
-                    <div className="space-y-2">
-                      <textarea
-                        rows={3}
-                        minLength={10}
-                        value={disputeReason}
-                        onChange={(e) => setDisputeReason(e.target.value)}
-                        placeholder="Jelaskan masalah secara detail (minimal 10 karakter)..."
-                        className="w-full rounded-md border border-[#222225] bg-[#18181B] px-3 py-2 text-xs text-[#F4F4F5] placeholder-[#71717A] focus:border-[#34343A] focus:outline-none"
-                      />
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          disabled={busyAction || disputeReason.trim().length < 10}
-                          onClick={() =>
-                            runAction(`/api/tx/${tx.tx_code}/dispute`, {
-                              reason: disputeReason.trim(),
-                            })
-                          }
-                          className="flex-1 rounded-md bg-[#EF4444] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-                        >
-                          Kirim Komplain
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowDisputeForm(false)}
-                          className="rounded-md border border-[#222225] bg-[#18181B] px-3 py-1.5 text-xs text-[#A1A1AA]"
-                        >
-                          Batal
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-          </div>
-        </section>
-
-        {/* Panel Kanan: Immutable Audit Log & Realtime Chat */}
-        <section className="flex h-[560px] flex-col rounded-lg border border-[#222225] bg-[#111113] lg:col-span-7">
-          <div className="flex items-center justify-between border-b border-[#222225] px-4 py-3">
-            <div className="flex items-center gap-2">
-              <Lock className="h-3.5 w-3.5 text-[#10B981]" strokeWidth={1.5} />
-              <span className="text-xs font-semibold text-[#F4F4F5]">
-                Ruang Bukti & Audit Log
-              </span>
-            </div>
-            <span className="font-mono text-[11px] text-[#71717A]">
-              APPEND-ONLY
-            </span>
-          </div>
-
-          <div className="flex-1 space-y-3 overflow-y-auto p-4">
-            {viewerRole === "GUEST" ? (
-              <div className="flex h-full items-center justify-center text-center text-xs text-[#71717A]">
-                Log & ruang chat terkunci. Hanya Penjual, Pembeli, dan Admin
-                yang dapat mengakses.
-              </div>
-            ) : messages.length === 0 ? (
-              <div className="flex h-full items-center justify-center text-xs text-[#71717A]">
-                Belum ada aktivitas di ruang transaksi ini.
-              </div>
-            ) : (
-              messages.map((msg) =>
-                msg.is_system_log ? (
-                  <div
-                    key={msg.id}
-                    className="flex items-start gap-2.5 border-l-2 border-[#27272A] pl-3 py-0.5 font-mono text-[11px] text-[#A1A1AA]"
+                {tx.status === "DELIVERED" && viewerRole === "BUYER" && (
+                  <button
+                    type="button"
+                    disabled={!allChecked || busyAction}
+                    onClick={() =>
+                      runAction(`/api/tx/${tx.tx_code}/complete`, {
+                        checklistConfirmed: true,
+                        idempotencyKey: crypto.randomUUID(),
+                      })
+                    }
+                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px disabled:pointer-events-none disabled:bg-surface-strong disabled:text-subtle-foreground"
                   >
-                    <span className="shrink-0 text-[#71717A]">
-                      {new Date(msg.created_at).toLocaleTimeString("id-ID", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                    <span>[SYS] {msg.message}</span>
-                  </div>
-                ) : (
-                  <div
-                    key={msg.id}
-                    className="rounded-md border border-[#222225] bg-[#18181B] p-3 text-xs"
-                  >
-                    <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-[#71717A]">
-                      <span>
-                        {msg.sender_id === tx.seller_id
-                          ? "SELLER"
-                          : msg.sender_id === tx.buyer_id
-                            ? "BUYER"
-                            : "ADMIN"}
-                      </span>
-                      <span>
-                        {new Date(msg.created_at).toLocaleTimeString("id-ID", {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </span>
-                    </div>
-                    <p className="whitespace-pre-wrap text-[#F4F4F5]">
-                      {msg.message}
+                    {!allChecked && <Lock className="size-4" aria-hidden />}
+                    {allChecked
+                      ? busyAction
+                        ? "Mencairkan dana…"
+                        : "Done & cairkan dana ke penjual"
+                      : `Lengkapi checklist dulu · ${checkedCount}/3`}
+                  </button>
+                )}
+
+                {tx.status === "DELIVERED" && viewerRole === "SELLER" && (
+                  <p className="text-[13px] leading-relaxed text-muted-foreground">
+                    Menunggu pembeli menyelesaikan checklist serah terima &amp; menekan Done. Dana cair otomatis saat
+                    hitung mundur auto-release berakhir.
+                  </p>
+                )}
+
+                {tx.status === "DISPUTED" && (
+                  <div className="rounded-xl border border-danger/20 bg-danger-soft p-4">
+                    <p className="flex items-center gap-2 text-[13.5px] font-semibold text-danger-strong">
+                      <Snowflake className="size-4" aria-hidden />
+                      Dana dibekukan
                     </p>
-                    {msg.attachment_url && (
-                      <a
-                        href={msg.attachment_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mt-2 inline-flex items-center gap-1.5 rounded border border-[#27272A] bg-[#111113] px-2 py-1 font-mono text-[11px] text-[#10B981] hover:border-[#34343A]"
+                    <p className="mt-1 text-[12.5px] leading-relaxed text-danger-strong">
+                      Pencairan dinonaktifkan selama mediasi dan timer auto-release dihentikan.
+                    </p>
+                    {dispute && (
+                      <p className="mt-2.5 rounded-lg bg-card/70 px-3 py-2 text-[12.5px] leading-relaxed text-foreground">
+                        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-subtle-foreground">
+                          Alasan komplain
+                        </span>
+                        <span className="mt-1 block">{dispute.reason}</span>
+                      </p>
+                    )}
+                    {viewerRole === "ADMIN" && (
+                      <Link
+                        href="/admin"
+                        className="mt-3 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-border-strong bg-card text-[13px] font-semibold text-foreground transition-colors hover:bg-surface"
                       >
-                        <FileText className="h-3 w-3" strokeWidth={1.5} />
-                        {msg.attachment_name ?? "Lampiran Bukti"}
-                      </a>
+                        Buka konsol mediasi
+                      </Link>
                     )}
                   </div>
-                )
-              )
-            )}
-            <div ref={chatEndRef} />
-          </div>
+                )}
 
-          <div className="border-t border-[#222225] p-3">
-            {pendingAttachment && (
-              <div className="mb-2 flex items-center justify-between rounded border border-[#10B981]/30 bg-[#18181B] px-2.5 py-1 font-mono text-[11px] text-[#10B981]">
-                <span className="truncate">Lampiran: {pendingAttachment.name}</span>
-                <button
-                  type="button"
-                  onClick={() => setPendingAttachment(null)}
-                  className="ml-2 text-[#71717A] hover:text-[#F4F4F5]"
-                >
-                  Batal
-                </button>
+                {tx.status === "COMPLETED" && (
+                  <>
+                    <div className="rounded-xl border border-success/25 bg-success-soft p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="flex items-center gap-2 text-[13.5px] font-semibold text-success-strong">
+                          <BadgeCheck className="size-4" aria-hidden />
+                          Dana telah dicairkan
+                        </p>
+                        <PayoutBadge status={tx.payout_status} />
+                      </div>
+                      <p className="mt-1 text-[12.5px] leading-relaxed text-success-strong">
+                        {formatRupiah(Number(tx.seller_net))} diteruskan ke rekening penjual
+                        {tx.completed_at ? ` · ${formatDateTimeLabel(tx.completed_at)}` : ""}.
+                      </p>
+                      {tx.payout_status === "FAILED" && (
+                        <p className="mt-2 rounded-lg bg-card/70 px-3 py-2 text-[12px] leading-relaxed text-warning-strong">
+                          Payout sedang ditangani prioritas oleh tim kami — dana Anda 100% aman.
+                        </p>
+                      )}
+                    </div>
+                    <Link
+                      href="/dashboard"
+                      className="mt-3 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-border-strong bg-card text-[13.5px] font-semibold text-foreground transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    >
+                      Lihat di Dasbor
+                      <ArrowRight className="size-4" aria-hidden />
+                    </Link>
+                  </>
+                )}
+
+                {(tx.status === "REFUNDED" || tx.status === "CANCELLED") && (
+                  <>
+                    <div className="rounded-xl border border-border bg-surface p-4">
+                      <p className="text-[13.5px] font-semibold text-foreground">
+                        {tx.status === "REFUNDED" ? "Dana dikembalikan ke pembeli" : "Room dibatalkan"}
+                      </p>
+                      <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">
+                        {tx.status === "REFUNDED"
+                          ? "Sengketa diputus untuk pembeli. Dana escrow dikembalikan penuh."
+                          : "Room dibatalkan sebelum ada pembayaran terverifikasi."}
+                      </p>
+                    </div>
+                    <Link
+                      href="/dashboard"
+                      className="mt-3 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-border-strong bg-card text-[13.5px] font-semibold text-foreground transition-colors hover:bg-surface"
+                    >
+                      Kembali ke Dasbor
+                    </Link>
+                  </>
+                )}
+
+                {canDispute && (
+                  <div className="mt-4">
+                    {!showDisputeForm ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowDisputeForm(true)}
+                        className="mx-auto flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-danger-strong hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                      >
+                        <Flag className="size-3.5" aria-hidden />
+                        Ada masalah? Ajukan komplain
+                      </button>
+                    ) : (
+                      <div className="space-y-2.5 rounded-xl border border-danger/20 bg-danger-soft/50 p-3.5">
+                        <label htmlFor="dispute-reason" className="flex items-center gap-1.5 text-[12.5px] font-semibold text-danger-strong">
+                          <AlertTriangle className="size-3.5" aria-hidden />
+                          Jelaskan masalah (min. 10 karakter)
+                        </label>
+                        <textarea
+                          id="dispute-reason"
+                          rows={3}
+                          minLength={10}
+                          value={disputeReason}
+                          onChange={(event) => setDisputeReason(event.target.value)}
+                          placeholder="Sertakan detail kejadian, kronologi, dan bukti yang sudah diunggah…"
+                          className="w-full resize-y rounded-lg border border-border bg-card px-3 py-2 text-[13px] text-foreground outline-none transition-colors placeholder:text-subtle-foreground focus:border-primary focus:ring-4 focus:ring-primary/10"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={busyAction || disputeReason.trim().length < 10}
+                            onClick={() => runAction(`/api/tx/${tx.tx_code}/dispute`, { reason: disputeReason.trim() })}
+                            className="inline-flex h-10 flex-1 items-center justify-center rounded-xl bg-danger text-[13px] font-semibold text-white transition-colors hover:bg-danger-strong disabled:pointer-events-none disabled:opacity-50"
+                          >
+                            Kirim komplain
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowDisputeForm(false)}
+                            className="inline-flex h-10 items-center rounded-xl border border-border-strong bg-card px-3.5 text-[13px] font-medium text-foreground transition-colors hover:bg-surface"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-5 flex items-center justify-between gap-2 border-t border-border pt-4 font-mono text-[10.5px] uppercase tracking-[0.1em] text-subtle-foreground">
+                <span>Peran kamu · {roleLabel(viewerRole)}</span>
+                <span>{formatDateTimeLabel(tx.created_at)}</span>
+              </div>
+            </section>
+
+            {tx.status === "DISPUTED" && (
+              <div className="mt-4 flex items-start gap-2.5 rounded-2xl border border-danger/20 bg-danger-soft px-4 py-3.5 text-[12.5px] leading-relaxed text-danger-strong">
+                <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <span>Mediasi admin berjalan. Seluruh bukti di log deal dapat dibaca admin untuk memutuskan.</span>
               </div>
             )}
-
-            <form onSubmit={handleSendMessage} className="flex items-center gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp,application/pdf"
-                onChange={handleFileSelect}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={!chatActive || uploadingFile || viewerRole === "GUEST"}
-                onClick={() => fileInputRef.current?.click()}
-                className="rounded-md border border-[#222225] bg-[#18181B] p-2 text-[#A1A1AA] hover:border-[#34343A] hover:text-[#F4F4F5] disabled:opacity-40"
-                title="Unggah bukti (maks 5 MB)"
-              >
-                <Paperclip className="h-4 w-4" strokeWidth={1.5} />
-              </button>
-
-              <input
-                type="text"
-                disabled={!chatActive || viewerRole === "GUEST"}
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder={
-                  chatActive
-                    ? "Tulis pesan atau data akun..."
-                    : "Chat aktif setelah pembayaran terverifikasi"
-                }
-                className="flex-1 rounded-md border border-[#222225] bg-[#18181B] px-3 py-2 text-xs text-[#F4F4F5] placeholder-[#71717A] focus:border-[#34343A] focus:outline-none disabled:opacity-50"
-              />
-
-              <button
-                type="submit"
-                disabled={!chatActive || sendingMsg || viewerRole === "GUEST"}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#F4F4F5] px-3 py-2 text-xs font-semibold text-[#0A0A0B] hover:bg-white disabled:opacity-40"
-              >
-                <Send className="h-3.5 w-3.5" strokeWidth={1.5} />
-                Kirim
-              </button>
-            </form>
-
-            <p className="mt-2 font-mono text-[10px] text-[#71717A]">
-              Append-only audit log — pesan & lampiran tidak dapat diubah atau
-              dihapus.
-            </p>
-          </div>
-        </section>
+          </aside>
+        </div>
       </div>
+
+      {lightboxSrc && (
+        <Lightbox
+          src={lightboxSrc}
+          alt="Lampiran bukti"
+          caption="Lampiran bukti · tercatat permanen di log deal"
+          onClose={() => setLightboxSrc(null)}
+        />
+      )}
     </div>
   );
 }
