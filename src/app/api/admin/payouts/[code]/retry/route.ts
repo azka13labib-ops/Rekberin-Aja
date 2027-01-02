@@ -78,11 +78,15 @@ export async function POST(
     );
   }
 
-  // Atomic claim guard: cegah double payout jika 2 Admin klik Retry bersamaan!
+  const payoutRef = `${isRefunded ? "REFUND" : "PAYOUT"}-RETRY-${txCode}-${Date.now()}`;
+  const amount = isRefunded ? Number(tx.buyer_total) : Number(tx.seller_net);
+
+  // Atomic claim guard: cegah double payout & catat payout_reference_id baru agar PG Idempotency-key segar
   const { data: claimed, error: claimErr } = await admin
     .from("transactions")
     .update({
       payout_status: "PROCESSING",
+      payout_reference_id: payoutRef,
       updated_at: new Date().toISOString(),
     })
     .eq("id", tx.id)
@@ -97,11 +101,6 @@ export async function POST(
       409
     );
   }
-
-  const payoutRef =
-    (tx.payout_reference_id as string | null) ??
-    `${isRefunded ? "REFUND" : "PAYOUT"}-RETRY-${txCode}-${Date.now()}`;
-  const amount = isRefunded ? Number(tx.buyer_total) : Number(tx.seller_net);
 
   const res = await processDisbursementAndRecord({
     transactionId: tx.id as string,

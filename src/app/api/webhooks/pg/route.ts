@@ -104,8 +104,15 @@ export async function POST(request: NextRequest) {
     }
     const payload = parsedXendit.data;
 
-    // 1. Jika XENDIT_WEBHOOK_TOKEN dikonfigurasi, wajib cocok dengan header `x-callback-token`
+    // 1. Wajibkan XENDIT_WEBHOOK_TOKEN di mode produksi, atau verifikasi jika token diset
     const hasConfiguredToken = Boolean(process.env.XENDIT_WEBHOOK_TOKEN?.trim());
+    if (process.env.PG_IS_PRODUCTION === "true" && !hasConfiguredToken) {
+      return err(
+        "INVALID_SIGNATURE",
+        "XENDIT_WEBHOOK_TOKEN belum dikonfigurasi untuk mode produksi",
+        401
+      );
+    }
     if (hasConfiguredToken) {
       const headerToken = request.headers.get("x-callback-token");
       if (!verifyXenditCallbackToken(headerToken)) {
@@ -118,20 +125,25 @@ export async function POST(request: NextRequest) {
       return ok({ received: true, ignored: true, status: upperStatus });
     }
 
-    // 2. Verifikasi silang server-to-server ke Xendit API (wajib jika token belum diset, aman dari spoofing)
-    let verifiedAmount = Math.round(Number(payload.paid_amount ?? payload.amount ?? 0));
-    if (isXenditConfigured()) {
-      const liveInvoice = await getXenditInvoiceByExternalId(payload.external_id);
-      const liveStatus = liveInvoice?.status?.toUpperCase();
-      if (!liveInvoice || (liveStatus !== "PAID" && liveStatus !== "SETTLED")) {
-        return err(
-          "INVALID_SIGNATURE",
-          "Status invoice Xendit belum terkonfirmasi PAID di server Xendit",
-          401
-        );
-      }
-      verifiedAmount = Math.round(Number(liveInvoice.paid_amount ?? liveInvoice.amount));
+    // 2. Fail-closed: tolak jika Xendit tidak terkonfigurasi; verifikasi silang server-to-server ke Xendit API
+    if (!isXenditConfigured()) {
+      return err(
+        "INVALID_SIGNATURE",
+        "Webhook Xendit ditolak karena XENDIT_SECRET_KEY belum dikonfigurasi",
+        401
+      );
     }
+
+    const liveInvoice = await getXenditInvoiceByExternalId(payload.external_id);
+    const liveStatus = liveInvoice?.status?.toUpperCase();
+    if (!liveInvoice || (liveStatus !== "PAID" && liveStatus !== "SETTLED")) {
+      return err(
+        "INVALID_SIGNATURE",
+        "Status invoice Xendit belum terkonfirmasi PAID di server Xendit",
+        401
+      );
+    }
+    const verifiedAmount = Math.round(Number(liveInvoice.paid_amount ?? liveInvoice.amount));
 
     if (!Number.isSafeInteger(verifiedAmount) || verifiedAmount <= 0) {
       return err("VALIDATION_ERROR", "Nominal pembayaran Xendit tidak valid", 400);

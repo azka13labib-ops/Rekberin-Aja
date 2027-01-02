@@ -3,6 +3,10 @@ import { getAuthenticatedUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
+import {
+  getXenditInvoiceByExternalId,
+  isXenditConfigured,
+} from "@/lib/payment-gateway";
 
 /**
  * POST /api/tx/[code]/leave — Pembeli keluar dari room sebelum membayar
@@ -45,6 +49,19 @@ export async function POST(
       "Tidak dapat keluar dari room setelah pembayaran diproses",
       409
     );
+  }
+
+  // Cegah race condition: jika invoice Xendit sudah PAID tapi webhook/sync belum masuk, tolak leave
+  if (tx.pg_reference_id && isXenditConfigured()) {
+    const liveInv = await getXenditInvoiceByExternalId(tx.pg_reference_id as string);
+    const invStatus = liveInv?.status?.toUpperCase();
+    if (invStatus === "PAID" || invStatus === "SETTLED") {
+      return err(
+        "INVALID_STATE",
+        "Pembayaran sudah terdeteksi masuk di Xendit. Silakan muat ulang halaman.",
+        409
+      );
+    }
   }
 
   const { data: updated, error: updateErr } = await admin

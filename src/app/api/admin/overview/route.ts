@@ -16,9 +16,7 @@ export async function GET() {
   const [
     { data: openDisputes },
     { data: failedPayouts },
-    { data: activeTxs },
-    { data: escrowAccount },
-    { data: ledgerEntries },
+    { data: reconciliationData },
     { data: blacklistedAccounts },
     { data: users },
   ] = await Promise.all([
@@ -33,18 +31,7 @@ export async function GET() {
       .in("status", ["COMPLETED", "REFUNDED"])
       .eq("payout_status", "FAILED")
       .order("updated_at", { ascending: false }),
-    admin
-      .from("transactions")
-      .select("buyer_total")
-      .in("status", ["FUNDED", "DELIVERED", "DISPUTED"]),
-    admin
-      .from("ledger_accounts")
-      .select("id")
-      .eq("code", "ESCROW_POOL")
-      .single(),
-    admin
-      .from("ledger_entries")
-      .select("transaction_id, ledger_account_id, direction, amount"),
+    admin.rpc("get_ledger_reconciliation"),
     admin
       .from("blacklisted_accounts")
       .select("id, identifier_type, identifier_value, reason, created_at")
@@ -57,34 +44,17 @@ export async function GET() {
       .limit(50),
   ]);
 
-  const expectedEscrow = (activeTxs ?? []).reduce(
-    (sum, row) => sum + Number(row.buyer_total),
-    0
-  );
-
-  let ledgerEscrow = 0;
-  const txBalanceMap = new Map<string, number>();
-
-  for (const entry of ledgerEntries ?? []) {
-    const amt = Number(entry.amount);
-    const txId = entry.transaction_id as string;
-    const prev = txBalanceMap.get(txId) ?? 0;
-    txBalanceMap.set(
-      txId,
-      entry.direction === "DEBIT" ? prev + amt : prev - amt
-    );
-
-    if (escrowAccount && entry.ledger_account_id === escrowAccount.id) {
-      ledgerEscrow += entry.direction === "CREDIT" ? amt : -amt;
-    }
-  }
-
-  let unbalancedTransactions = 0;
-  for (const diff of txBalanceMap.values()) {
-    if (diff !== 0) {
-      unbalancedTransactions += 1;
-    }
-  }
+  const rec = (reconciliationData ?? {
+    expectedEscrow: 0,
+    ledgerEscrow: 0,
+    variance: 0,
+    unbalancedTransactions: 0,
+  }) as {
+    expectedEscrow: number;
+    ledgerEscrow: number;
+    variance: number;
+    unbalancedTransactions: number;
+  };
 
   return ok({
     openDisputes: openDisputes ?? [],
@@ -92,10 +62,10 @@ export async function GET() {
     blacklistedAccounts: blacklistedAccounts ?? [],
     users: users ?? [],
     reconciliation: {
-      expectedEscrow,
-      ledgerEscrow,
-      variance: ledgerEscrow - expectedEscrow,
-      unbalancedTransactions,
+      expectedEscrow: Number(rec.expectedEscrow ?? 0),
+      ledgerEscrow: Number(rec.ledgerEscrow ?? 0),
+      variance: Number(rec.variance ?? 0),
+      unbalancedTransactions: Number(rec.unbalancedTransactions ?? 0),
     },
   });
 }

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok, zodErr } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { isBlacklisted } from "@/lib/tx-code";
 
 const RegisterSchema = z.object({
   email: z.string().trim().email("Format email tidak valid"),
@@ -11,7 +12,8 @@ const RegisterSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const ip = request.headers.get("x-forwarded-for") ?? "local";
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const ip = request.headers.get("x-real-ip")?.trim() || forwarded || "local";
   const rl = await checkRateLimit(`auth:register:${ip}`, 10, 60);
   if (!rl.success) {
     return err("RATE_LIMITED", "Terlalu banyak percobaan daftar. Tunggu sebentar.", 429);
@@ -30,6 +32,13 @@ export async function POST(request: NextRequest) {
   }
 
   const admin = createAdminClient();
+  const bl = await isBlacklisted(admin, [
+    { type: "EMAIL", value: parsed.data.email },
+  ]);
+  if (bl.blocked) {
+    return err("BLACKLISTED", `Pendaftaran ditolak: ${bl.reason}`, 403);
+  }
+
   const { data, error } = await admin.auth.admin.createUser({
     email: parsed.data.email,
     password: parsed.data.password,

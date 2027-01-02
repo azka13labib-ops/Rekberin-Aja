@@ -63,8 +63,6 @@ export async function POST(
     );
   }
 
-  const nowIso = new Date().toISOString();
-
   // Pastikan jika Buyer punya rekening pencairan, sudah terpasang sebagai tujuan refund
   let buyerRefundAccountId = tx.buyer_refund_account_id as string | null;
   if (!buyerRefundAccountId && tx.buyer_id) {
@@ -79,46 +77,29 @@ export async function POST(
     buyerRefundAccountId = (buyerPayout?.id as string | undefined) ?? null;
   }
 
-  // Bekukan timer auto_release_at dan ubah status menjadi DISPUTED
-  const { data: updatedTx, error: updateErr } = await admin
-    .from("transactions")
-    .update({
-      status: "DISPUTED",
-      auto_release_at: null,
-      buyer_refund_account_id: buyerRefundAccountId,
-      updated_at: nowIso,
-    })
-    .eq("id", tx.id)
-    .in("status", ["FUNDED", "DELIVERED"])
-    .select("*")
-    .single();
+  // Eksekusi pembukaan sengketa secara atomik (SELECT ... FOR UPDATE + INSERT dispute + system log)
+  const { data: rpcRes, error: rpcErr } = await admin.rpc(
+    "open_dispute_with_lock",
+    {
+      p_tx_id: tx.id,
+      p_opened_by: auth.userId,
+      p_reason: parsed.data.reason,
+      p_buyer_refund_account_id: buyerRefundAccountId,
+    }
+  );
 
-  if (updateErr || !updatedTx) {
-    return err("INVALID_STATE", "Gagal membuka sengketa karena status berubah", 409);
-  }
-
-  const { data: dispute, error: disputeErr } = await admin
-    .from("disputes")
-    .insert({
-      transaction_id: tx.id,
-      opened_by: auth.userId,
-      reason: parsed.data.reason,
-      status: "OPEN",
-    })
-    .select("*")
-    .single();
-
-  if (disputeErr) {
+  if (rpcErr || !rpcRes) {
+    if (rpcErr?.message.includes("INVALID_STATE")) {
+      return err("INVALID_STATE", "Gagal membuka sengketa karena status berubah", 409);
+    }
     return err("INTERNAL_ERROR", "Gagal mencatat data sengketa", 500);
   }
 
-  const openerRole = tx.seller_id === auth.userId ? "Penjual" : "Pembeli";
-  await admin.from("transaction_messages").insert({
-    transaction_id: tx.id,
-    sender_id: null,
-    message: `SENGKETA DIBUKA oleh ${openerRole}: "${parsed.data.reason}". Timer auto-release dibekukan menunggu mediasi Admin.`,
-    is_system_log: true,
-  });
+  const { transaction: updatedTx, dispute, opener_role: openerRole } = rpcRes as {
+    transaction: Record<string, unknown>;
+    dispute: { id?: string };
+    opener_role: string;
+  };
 
   await sendAdminAlert({
     level: "WARNING",

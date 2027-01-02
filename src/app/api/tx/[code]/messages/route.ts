@@ -49,14 +49,13 @@ export async function POST(
   const { code } = await context.params;
   const txCode = code.toUpperCase();
 
-  // Validasi attachmentUrl agar tidak bisa menyuntik path room lain atau skema berbahaya
+  // Validasi attachmentUrl secara ketat: hanya izinkan file bukti milik room ini di bucket evidence
   const rawAttachment = parsed.data.attachmentUrl;
   if (rawAttachment) {
-    const isRoomStoragePath = rawAttachment.startsWith(
-      `${STORAGE_PREFIX}${txCode}/`
-    );
-    const isHttpsUrl = rawAttachment.startsWith("https://");
-    if (!isRoomStoragePath && !isHttpsUrl) {
+    const isRoomStoragePath =
+      rawAttachment.startsWith(`${STORAGE_PREFIX}${txCode}/`) &&
+      !rawAttachment.includes("..");
+    if (!isRoomStoragePath) {
       return err("VALIDATION_ERROR", "URL lampiran bukti tidak valid", 400);
     }
   }

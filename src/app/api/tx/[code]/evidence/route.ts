@@ -6,12 +6,41 @@ import { err, ok } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
-const ALLOWED_MIME_TYPES = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "application/pdf",
-]);
+
+function detectVerifiedFileType(
+  buf: Buffer
+): { ext: string; mime: string } | null {
+  if (buf.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: "jpg", mime: "image/jpeg" };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { ext: "png", mime: "image/png" };
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return { ext: "webp", mime: "image/webp" };
+  }
+  // PDF: %PDF-
+  if (buf.subarray(0, 5).toString("ascii") === "%PDF-") {
+    return { ext: "pdf", mime: "application/pdf" };
+  }
+  return null;
+}
 
 export async function POST(
   request: NextRequest,
@@ -67,22 +96,22 @@ export async function POST(
     return err("VALIDATION_ERROR", "Ukuran file maksimal 5 MB", 400);
   }
 
-  if (!ALLOWED_MIME_TYPES.has(file.type)) {
+  const buffer = Buffer.from(await file.arrayBuffer());
+  const detected = detectVerifiedFileType(buffer);
+  if (!detected) {
     return err(
       "VALIDATION_ERROR",
-      "Format file hanya boleh JPG, PNG, WEBP, atau PDF",
+      "Isi file tidak valid. Hanya gambar JPG, PNG, WEBP, atau dokumen PDF asli yang diizinkan.",
       400
     );
   }
 
-  const ext = file.name.split(".").pop()?.toLowerCase() || "bin";
-  const storagePath = `${txCode}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
-  const buffer = Buffer.from(await file.arrayBuffer());
+  const storagePath = `${txCode}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${detected.ext}`;
 
   const { error: uploadErr } = await admin.storage
     .from("evidence")
     .upload(storagePath, buffer, {
-      contentType: file.type,
+      contentType: detected.mime,
       upsert: false,
     });
 
