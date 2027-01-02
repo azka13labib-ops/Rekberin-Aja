@@ -8,14 +8,22 @@ interface MemoryBucket {
 
 const memoryStore = new Map<string, MemoryBucket>();
 
-const hasUpstashEnv =
-  Boolean(process.env.UPSTASH_REDIS_REST_URL) &&
-  Boolean(process.env.UPSTASH_REDIS_REST_TOKEN);
+const redisUrl =
+  process.env.UPSTASH_REDIS_REST_URL?.trim() ||
+  process.env.KV_REST_API_URL?.trim() ||
+  "";
+
+const redisToken =
+  process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ||
+  process.env.KV_REST_API_TOKEN?.trim() ||
+  "";
+
+const hasUpstashEnv = Boolean(redisUrl) && Boolean(redisToken);
 
 const redis = hasUpstashEnv
   ? new Redis({
-      url: process.env.UPSTASH_REDIS_REST_URL!,
-      token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+      url: redisUrl,
+      token: redisToken,
     })
   : null;
 
