@@ -36,9 +36,9 @@ export function SiteHeader() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/85">
-      <div className="mx-auto flex h-16 w-full max-w-6xl items-center gap-3 px-5 sm:px-8">
+      <div className="mx-auto flex h-14 w-full max-w-6xl items-center gap-2 px-4 sm:h-16 sm:gap-3 sm:px-8">
         <Brand />
-        <div className="ml-auto flex items-center gap-2.5 sm:gap-3">
+        <div className="ml-auto flex items-center gap-2 sm:gap-3">
           <nav
             aria-label="Navigasi utama"
             className="hidden items-center gap-7 text-sm font-medium text-muted-foreground md:flex"
@@ -58,23 +58,24 @@ export function SiteHeader() {
               </Link>
             )}
           </nav>
-          <SandboxBadge />
+          <SandboxBadge className="hidden sm:inline-flex" />
           {user ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <NotificationBell userId={user.id} />
               <Link
                 href="/dashboard"
-                className="inline-flex h-9 items-center rounded-lg bg-primary px-3.5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-strong md:hidden"
+                className="inline-flex h-9 items-center rounded-lg bg-primary px-3 text-[13px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong sm:px-3.5 sm:text-sm md:hidden"
               >
                 Dasbor
               </Link>
               <button
                 type="button"
                 onClick={handleLogout}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-strong bg-card px-3 text-sm font-semibold text-foreground transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                aria-label="Keluar"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-card px-2.5 text-sm font-semibold text-foreground transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3"
               >
                 <LogOut className="size-3.5" aria-hidden />
-                Keluar
+                <span className="hidden sm:inline">Keluar</span>
               </button>
             </div>
           ) : (

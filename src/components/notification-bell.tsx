@@ -49,27 +49,55 @@ export function NotificationBell({ userId }: { userId: string }) {
     } catch {
       return;
     }
-    const channel = supabase
-      .channel(`notif:${userId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "notifications",
-          filter: `user_id=eq.${userId}`,
-        },
-        (payload) => {
-          const item = payload.new as NotificationItem;
-          setItems((prev) => [item, ...prev].slice(0, 20));
-          setUnreadCount((c) => c + 1);
-        }
-      )
-      .subscribe();
-    return () => {
-      void supabase.removeChannel(channel);
+    let active = true;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      if (data.session?.access_token) {
+        supabase.realtime.setAuth(data.session.access_token);
+      }
+      channel = supabase
+        .channel(`notif:${userId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "INSERT",
+            schema: "public",
+            table: "notifications",
+            filter: `user_id=eq.${userId}`,
+          },
+          (payload) => {
+            const item = payload.new as NotificationItem;
+            setItems((prev) => (prev.some((n) => n.id === item.id) ? prev : [item, ...prev].slice(0, 20)));
+            setUnreadCount((c) => c + 1);
+          }
+        )
+        .subscribe();
+    });
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadNotifications();
+      }
+    }, 15_000);
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void loadNotifications();
+      }
     };
-  }, [userId]);
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      if (channel) {
+        void supabase.removeChannel(channel);
+      }
+    };
+  }, [userId, loadNotifications]);
 
   useEffect(() => {
     if (!open) return;
@@ -132,7 +160,7 @@ export function NotificationBell({ userId }: { userId: string }) {
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-80 overflow-hidden rounded-2xl border border-border bg-card shadow-[0_12px_32px_-8px_rgba(11,19,38,0.18)] sm:w-96">
+        <div className="fixed inset-x-4 top-16 z-50 overflow-hidden rounded-2xl border border-border bg-card shadow-[0_12px_32px_-8px_rgba(11,19,38,0.18)] sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-96">
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <span className="text-[13px] font-semibold text-foreground">
               Notifikasi

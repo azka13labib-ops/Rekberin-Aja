@@ -145,34 +145,88 @@ export default function TransactionRoomPage() {
   }, [tx, viewerRole]);
 
   useEffect(() => {
-    if (!tx?.id || viewerRole === "GUEST") return;
-    const supabase = createClient();
-    const channel = supabase
-      .channel(`room:${tx.id}`)
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "transaction_messages", filter: `transaction_id=eq.${tx.id}` },
-        (payload) => {
-          const newMsg = payload.new as TransactionMessage;
-          if (newMsg.attachment_url?.startsWith("storage://evidence/")) {
+    if (!tx?.id) return;
+    const txId = tx.id;
+    const isTerminal =
+      tx.status === "COMPLETED" ||
+      tx.status === "REFUNDED" ||
+      tx.status === "CANCELLED";
+
+    let active = true;
+    let supabase: ReturnType<typeof createClient> | null = null;
+    let channel: ReturnType<ReturnType<typeof createClient>["channel"]> | null = null;
+
+    try {
+      supabase = createClient();
+    } catch {
+      supabase = null;
+    }
+
+    if (supabase) {
+      const client = supabase;
+      void client.auth.getSession().then(({ data }) => {
+        if (!active) return;
+        if (data.session?.access_token) {
+          client.realtime.setAuth(data.session.access_token);
+        }
+
+        const ch = client
+          .channel(`room:${txId}`)
+          .on(
+            "postgres_changes",
+            { event: "UPDATE", schema: "public", table: "transactions", filter: `id=eq.${txId}` },
+            () => {
+              void fetchRoom();
+            }
+          );
+
+        if (viewerRole !== "GUEST") {
+          ch.on(
+            "postgres_changes",
+            { event: "INSERT", schema: "public", table: "transaction_messages", filter: `transaction_id=eq.${txId}` },
+            (payload) => {
+              const newMsg = payload.new as TransactionMessage;
+              if (newMsg.attachment_url?.startsWith("storage://evidence/")) {
+                void fetchRoom();
+                return;
+              }
+              setMessages((prev) => (prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg]));
+            }
+          );
+        }
+
+        channel = ch.subscribe();
+      });
+    }
+
+    // Smart polling fallback tiap 3.5 detik saat tab aktif & transaksi berjalan
+    // Menjamin update tetap realtime di HP/browser yang WebSocket-nya terputus
+    const intervalId = !isTerminal
+      ? window.setInterval(() => {
+          if (document.visibilityState === "visible") {
             void fetchRoom();
-            return;
           }
-          setMessages((prev) => (prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg]));
-        }
-      )
-      .on(
-        "postgres_changes",
-        { event: "UPDATE", schema: "public", table: "transactions", filter: `id=eq.${tx.id}` },
-        () => {
-          void fetchRoom();
-        }
-      )
-      .subscribe();
-    return () => {
-      void supabase.removeChannel(channel);
+        }, 3500)
+      : null;
+
+    const handleResume = () => {
+      if (document.visibilityState === "visible") {
+        void fetchRoom();
+      }
     };
-  }, [tx?.id, viewerRole, fetchRoom]);
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("focus", handleResume);
+
+    return () => {
+      active = false;
+      if (intervalId !== null) window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener("focus", handleResume);
+      if (supabase && channel) {
+        void supabase.removeChannel(channel);
+      }
+    };
+  }, [tx?.id, tx?.status, viewerRole, fetchRoom]);
 
   useEffect(() => {
     const node = feedRef.current;
@@ -326,7 +380,7 @@ export default function TransactionRoomPage() {
   const shareUrl = typeof window === "undefined" ? "" : `${window.location.origin}/tx/${tx.tx_code}`;
 
   return (
-    <div className="min-h-dvh bg-background">
+    <div className="min-h-dvh overflow-x-clip bg-background">
       <DealHeader
         code={tx.tx_code}
         shareUrl={shareUrl}
@@ -336,19 +390,25 @@ export default function TransactionRoomPage() {
         autoReleaseAt={tx.auto_release_at}
       />
 
-      <div className="mx-auto w-full max-w-6xl px-4 sm:px-6">
-        <div className="border-b border-border pb-4 pt-6">
+      <div className="mx-auto w-full max-w-6xl px-3 sm:px-6">
+        <div className="border-b border-border pb-3.5 pt-4 sm:pb-4 sm:pt-6">
           <DealStepper current={currentStep} frozen={frozen} finished={finished} />
         </div>
 
-        <div className="grid gap-5 py-6 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-6">
+        <div className="grid gap-4 py-4 sm:gap-5 sm:py-6 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-6">
           {/* Feed: audit log & chat */}
           <section className="order-2 flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card lg:order-1 lg:sticky lg:top-20 lg:h-[calc(100dvh-7rem)]">
-            <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">
+            <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-5 sm:py-3.5">
               <div className="min-w-0">
-                <h2 className="text-[14.5px] font-semibold tracking-[-0.01em] text-foreground">
-                  Log deal &amp; bukti
-                </h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-[14.5px] font-semibold tracking-[-0.01em] text-foreground">
+                    Log deal &amp; bukti
+                  </h2>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-success-strong">
+                    <span className="size-1.5 rounded-full bg-success" aria-hidden />
+                    Live
+                  </span>
+                </div>
                 <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
                   Percakapan, bukti, dan kejadian sistem — berurutan dan tidak dapat diubah.
                 </p>
@@ -358,7 +418,7 @@ export default function TransactionRoomPage() {
               </StatusPill>
             </div>
 
-            <div ref={feedRef} className="min-h-[220px] flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
+            <div ref={feedRef} className="max-h-[52dvh] min-h-[240px] flex-1 space-y-3 overflow-y-auto px-3.5 py-3.5 sm:px-5 sm:py-4 lg:max-h-none">
               {viewerRole === "GUEST" ? (
                 <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 text-center">
                   <Lock className="size-5 text-subtle-foreground" aria-hidden />
@@ -380,7 +440,7 @@ export default function TransactionRoomPage() {
                       <span className="shrink-0 tabular-nums text-subtle-foreground">
                         {formatTimeLabel(msg.created_at)}
                       </span>
-                      <span>[SYS] {msg.message}</span>
+                      <span className="min-w-0 break-words">[SYS] {msg.message}</span>
                     </div>
                   ) : (
                     <div key={msg.id} className="rounded-xl border border-border bg-surface px-3.5 py-3">
@@ -394,7 +454,7 @@ export default function TransactionRoomPage() {
                         </span>
                         <span className="tabular-nums">{formatTimeLabel(msg.created_at)}</span>
                       </div>
-                      <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-foreground">{msg.message}</p>
+                      <p className="break-words whitespace-pre-wrap text-[13.5px] leading-relaxed text-foreground">{msg.message}</p>
                       {msg.attachment_url &&
                         (msg.attachment_url.match(/\.(png|jpe?g|webp|gif)(\?|$)/i) ? (
                           <button
@@ -457,7 +517,7 @@ export default function TransactionRoomPage() {
                   disabled={!chatActive || uploadingFile || viewerRole === "GUEST"}
                   onClick={() => fileInputRef.current?.click()}
                   aria-label="Unggah bukti (maks 5 MB)"
-                  className="grid size-10 shrink-0 place-items-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-40"
+                  className="grid size-11 shrink-0 place-items-center rounded-xl border border-border bg-card text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-40 sm:size-10"
                 >
                   <Paperclip className="size-4" aria-hidden />
                 </button>
@@ -475,15 +535,15 @@ export default function TransactionRoomPage() {
                         : "Chat aktif setelah pembayaran terverifikasi"
                   }
                   aria-label="Tulis pesan"
-                  className="h-10 min-w-0 flex-1 rounded-xl border border-border bg-surface px-3.5 text-[13.5px] text-foreground outline-none transition-colors placeholder:text-subtle-foreground focus:border-primary focus:bg-card focus:ring-4 focus:ring-primary/10 disabled:opacity-60"
+                  className="h-11 min-w-0 flex-1 rounded-xl border border-border bg-surface px-3.5 text-[16px] text-foreground outline-none transition-colors placeholder:text-subtle-foreground focus:border-primary focus:bg-card focus:ring-4 focus:ring-primary/10 disabled:opacity-60 sm:h-10 sm:text-[13.5px]"
                 />
 
                 <button
                   type="submit"
                   disabled={!chatActive || sendingMsg || viewerRole === "GUEST" || uploadingFile}
-                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-[13px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:bg-surface-strong disabled:text-subtle-foreground"
+                  className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-primary px-3.5 text-[13px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:bg-surface-strong disabled:text-subtle-foreground sm:h-10"
                 >
-                  <Send className="size-3.5" aria-hidden />
+                  <Send className="size-4 sm:size-3.5" aria-hidden />
                   <span className="hidden sm:inline">Kirim</span>
                 </button>
               </form>
@@ -495,8 +555,8 @@ export default function TransactionRoomPage() {
           </section>
 
           {/* Escrow slip */}
-          <aside className="order-1 lg:order-2 lg:sticky lg:top-20">
-            <section aria-label="Ringkasan escrow" className="rounded-2xl border border-border bg-card p-5">
+          <aside className="order-1 min-w-0 lg:order-2 lg:sticky lg:top-20">
+            <section aria-label="Ringkasan escrow" className="rounded-2xl border border-border bg-card p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <StatusPill tone={viewerRole === "GUEST" ? "neutral" : "primary"} dot={false}>

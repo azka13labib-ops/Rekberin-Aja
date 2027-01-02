@@ -50,7 +50,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="id" className={`${jakarta.variable} ${jetbrains.variable} bg-background`}>
-      <body className="min-h-dvh bg-background font-sans text-foreground antialiased">
+      <body className="min-h-dvh overflow-x-clip bg-background font-sans text-foreground antialiased">
         <SandboxBanner />
         {children}
       </body>
