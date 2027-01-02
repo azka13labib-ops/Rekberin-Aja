@@ -32,8 +32,16 @@ export interface DisbursementResult {
   isSimulator: boolean;
 }
 
+function getXenditSecretKey(): string {
+  return process.env.XENDIT_SECRET_KEY?.trim() || "";
+}
+
 function getMidtransServerKey(): string {
   return process.env.PG_SERVER_KEY?.trim() || "";
+}
+
+export function isXenditConfigured(): boolean {
+  return getXenditSecretKey().length > 0;
 }
 
 function isProductionPg(): boolean {
@@ -41,7 +49,85 @@ function isProductionPg(): boolean {
 }
 
 export function isSandboxSimulator(): boolean {
-  return getMidtransServerKey().length === 0;
+  return !isXenditConfigured() && getMidtransServerKey().length === 0;
+}
+
+/**
+ * Verifikasi Xendit webhook callback token (header `x-callback-token`)
+ * menggunakan crypto.timingSafeEqual.
+ */
+export function verifyXenditCallbackToken(
+  receivedToken: string | null,
+  expectedOverride?: string
+): boolean {
+  const expected = expectedOverride ?? process.env.XENDIT_WEBHOOK_TOKEN?.trim() ?? "";
+  if (!expected || !receivedToken) {
+    return false;
+  }
+  const expectedBuf = Buffer.from(expected, "utf8");
+  const receivedBuf = Buffer.from(receivedToken.trim(), "utf8");
+  if (expectedBuf.length !== receivedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, receivedBuf);
+}
+
+export interface XenditInvoiceStatus {
+  id: string;
+  external_id: string;
+  status: string;
+  amount: number;
+  paid_amount?: number;
+  invoice_url?: string;
+}
+
+/**
+ * Cek status invoice langsung ke Xendit API (server-to-server)
+ * untuk verifikasi anti-spoofing dan sinkronisasi di localhost.
+ */
+export async function getXenditInvoiceByExternalId(
+  externalId: string
+): Promise<XenditInvoiceStatus | null> {
+  const secretKey = getXenditSecretKey();
+  if (!secretKey) return null;
+
+  const authHeader = Buffer.from(`${secretKey}:`).toString("base64");
+  const url = `https://api.xendit.co/v2/invoices?external_id=${encodeURIComponent(externalId)}&limit=1`;
+
+  const res = await fetch(url, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Basic ${authHeader}`,
+    },
+    cache: "no-store",
+  });
+
+  if (!res.ok) return null;
+  const rows = (await res.json()) as XenditInvoiceStatus[];
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return rows[0] ?? null;
+}
+
+function mapBankCodeToXenditChannel(bankCode: string): string {
+  const code = bankCode.trim().toUpperCase();
+  const map: Record<string, string> = {
+    BCA: "ID_BCA",
+    BNI: "ID_BNI",
+    BRI: "ID_BRI",
+    MANDIRI: "ID_MANDIRI",
+    PERMATA: "ID_PERMATA",
+    BSI: "ID_BSI",
+    CIMB: "ID_CIMB",
+    SEABANK: "ID_SEABANK",
+    JAGO: "ID_JAGO",
+    DANA: "ID_DANA",
+    OVO: "ID_OVO",
+    GOPAY: "ID_GOPAY",
+    SHOPEEPAY: "ID_SHOPEEPAY",
+    LINKAJA: "ID_LINKAJA",
+  };
+  return map[code] ?? (code.startsWith("ID_") ? code : `ID_${code}`);
 }
 
 /**
@@ -79,12 +165,68 @@ export function verifyMidtransSignature(params: {
 export async function createSnapInvoice(
   params: CreateSnapInvoiceParams
 ): Promise<SnapInvoiceResult> {
+  const xenditKey = getXenditSecretKey();
   const serverKey = getMidtransServerKey();
   const appUrl =
     process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
     "http://localhost:3000";
 
-  // Mode Simulator Lokal Otomatis jika PG_SERVER_KEY belum diisi
+  // Prioritas 1: Xendit Invoice API v2 (Sandbox & Production menggunakan endpoint sama, dibedakan dari prefix key)
+  if (xenditKey) {
+    const authHeader = Buffer.from(`${xenditKey}:`).toString("base64");
+    const paymentMethods = params.allowVirtualAccount
+      ? ["QRIS", "OVO", "DANA", "SHOPEEPAY", "LINKAJA", "BCA", "BNI", "BRI", "MANDIRI", "PERMATA"]
+      : ["QRIS", "OVO", "DANA", "SHOPEEPAY", "LINKAJA"];
+
+    const res = await fetch("https://api.xendit.co/v2/invoices", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        Authorization: `Basic ${authHeader}`,
+      },
+      body: JSON.stringify({
+        external_id: params.orderId,
+        amount: params.grossAmount,
+        currency: "IDR",
+        description: `Rekberin ${params.txCode} — ${params.title}`.slice(0, 250),
+        payer_email: params.customerEmail || "buyer@rekberin.app",
+        invoice_duration: 7200, // 2 jam (sesuai expires_at room)
+        payment_methods: paymentMethods,
+        success_redirect_url: `${appUrl}/tx/${params.txCode}?xendit_paid=1`,
+        failure_redirect_url: `${appUrl}/tx/${params.txCode}`,
+        customer: {
+          given_names: params.customerName || "Buyer Rekberin",
+          email: params.customerEmail || "buyer@rekberin.app",
+        },
+        items: [
+          {
+            name: params.title.slice(0, 100),
+            quantity: 1,
+            price: params.grossAmount,
+          },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`XENDIT_INVOICE_ERROR: ${res.status} ${errText}`);
+    }
+
+    const json = (await res.json()) as { invoice_url?: string };
+    if (!json.invoice_url) {
+      throw new Error("XENDIT_INVOICE_ERROR: invoice_url missing");
+    }
+
+    return {
+      pgReferenceId: params.orderId,
+      paymentUrl: json.invoice_url,
+      isSimulator: false,
+    };
+  }
+
+  // Mode Simulator Lokal Otomatis jika XENDIT_SECRET_KEY dan PG_SERVER_KEY belum diisi
   if (!serverKey) {
     return {
       pgReferenceId: params.orderId,
@@ -160,6 +302,70 @@ export async function createSnapInvoice(
 export async function executeDisbursement(
   params: DisbursementParams
 ): Promise<DisbursementResult> {
+  const xenditKey = getXenditSecretKey();
+
+  // Di mode sandbox, rekening diawali "0000" sengaja ditolak untuk uji TC-12 (PAYOUT_FAILED + retry)
+  if (!isProductionPg() && params.accountNumber.startsWith("0000")) {
+    return {
+      success: false,
+      providerReferenceId: params.payoutReferenceId,
+      errorMessage:
+        "SIMULATED_BANK_FAILURE: Rekening tujuan diawali 0000 ditolak simulator bank",
+      isSimulator: !xenditKey,
+    };
+  }
+
+  // Prioritas 1: Xendit Payouts API v2
+  if (xenditKey) {
+    const authHeader = Buffer.from(`${xenditKey}:`).toString("base64");
+    try {
+      const res = await fetch("https://api.xendit.co/v2/payouts", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Basic ${authHeader}`,
+          "Idempotency-key": params.payoutReferenceId,
+        },
+        body: JSON.stringify({
+          reference_id: params.payoutReferenceId,
+          channel_code: mapBankCodeToXenditChannel(params.bankCode),
+          channel_properties: {
+            account_holder_name: params.accountHolder,
+            account_number: params.accountNumber,
+          },
+          amount: params.amount,
+          description: `Rekberin payout ${params.txCode}`,
+          currency: "IDR",
+        }),
+      });
+
+      if (!res.ok) {
+        const text = await res.text();
+        return {
+          success: false,
+          providerReferenceId: params.payoutReferenceId,
+          errorMessage: `XENDIT_PAYOUT_ERROR: ${res.status} ${text.slice(0, 200)}`,
+          isSimulator: false,
+        };
+      }
+
+      const json = (await res.json()) as { id?: string };
+      return {
+        success: true,
+        providerReferenceId: json.id ? `XND-${json.id}` : `XND-${params.payoutReferenceId}`,
+        isSimulator: false,
+      };
+    } catch (error) {
+      return {
+        success: false,
+        providerReferenceId: params.payoutReferenceId,
+        errorMessage: `XENDIT_PAYOUT_NETWORK_ERROR: ${error instanceof Error ? error.message : "unknown"}`,
+        isSimulator: false,
+      };
+    }
+  }
+
   if (isProductionPg()) {
     const irisApiKey = process.env.PG_IRIS_API_KEY?.trim();
     if (!irisApiKey) {

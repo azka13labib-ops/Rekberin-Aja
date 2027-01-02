@@ -3,7 +3,20 @@ import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok, zodErr } from "@/lib/api-response";
 import { notifyUsers } from "@/lib/notifications";
-import { verifyMidtransSignature } from "@/lib/payment-gateway";
+import {
+  getXenditInvoiceByExternalId,
+  isXenditConfigured,
+  verifyMidtransSignature,
+  verifyXenditCallbackToken,
+} from "@/lib/payment-gateway";
+
+const XenditWebhookSchema = z.object({
+  id: z.string().min(1).optional(),
+  external_id: z.string().min(1),
+  status: z.string().min(1),
+  amount: z.union([z.number(), z.string()]).optional(),
+  paid_amount: z.union([z.number(), z.string()]).optional(),
+});
 
 const MidtransWebhookSchema = z.object({
   order_id: z.string().min(1),
@@ -14,50 +27,10 @@ const MidtransWebhookSchema = z.object({
   fraud_status: z.string().optional(),
 });
 
-export async function POST(request: NextRequest) {
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return err("VALIDATION_ERROR", "Payload webhook tidak valid", 400);
-  }
-
-  const parsed = MidtransWebhookSchema.safeParse(body);
-  if (!parsed.success) {
-    return zodErr(parsed.error);
-  }
-
-  const payload = parsed.data;
-  const grossAmountStr = String(payload.gross_amount);
-
-  const validSignature = verifyMidtransSignature({
-    orderId: payload.order_id,
-    statusCode: payload.status_code,
-    grossAmount: grossAmountStr,
-    signatureKey: payload.signature_key,
-  });
-
-  if (!validSignature) {
-    return err("INVALID_SIGNATURE", "Signature webhook tidak valid", 401);
-  }
-
-  const isPaid =
-    payload.transaction_status === "settlement" ||
-    (payload.transaction_status === "capture" &&
-      payload.fraud_status !== "challenge");
-
-  if (!isPaid) {
-    return ok({ received: true, ignored: true, status: payload.transaction_status });
-  }
-
-  const paidAmount = Math.round(Number(grossAmountStr));
-  if (!Number.isSafeInteger(paidAmount) || paidAmount <= 0) {
-    return err("VALIDATION_ERROR", "Nominal gross_amount tidak valid", 400);
-  }
-
+async function markFundedAndNotify(pgRef: string, paidAmount: number) {
   const admin = createAdminClient();
   const { data, error } = await admin.rpc("mark_transaction_funded_with_lock", {
-    p_pg_ref: payload.order_id,
+    p_pg_ref: pgRef,
     p_paid_amount: paidAmount,
   });
 
@@ -113,4 +86,93 @@ export async function POST(request: NextRequest) {
   }
 
   return ok(data);
+}
+
+export async function POST(request: NextRequest) {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return err("VALIDATION_ERROR", "Payload webhook tidak valid", 400);
+  }
+
+  // Deteksi payload Xendit Invoice webhook (memiliki `external_id`)
+  if (body && typeof body === "object" && "external_id" in body) {
+    const parsedXendit = XenditWebhookSchema.safeParse(body);
+    if (!parsedXendit.success) {
+      return zodErr(parsedXendit.error);
+    }
+    const payload = parsedXendit.data;
+
+    // 1. Jika XENDIT_WEBHOOK_TOKEN dikonfigurasi, wajib cocok dengan header `x-callback-token`
+    const hasConfiguredToken = Boolean(process.env.XENDIT_WEBHOOK_TOKEN?.trim());
+    if (hasConfiguredToken) {
+      const headerToken = request.headers.get("x-callback-token");
+      if (!verifyXenditCallbackToken(headerToken)) {
+        return err("INVALID_SIGNATURE", "Callback token Xendit tidak valid", 401);
+      }
+    }
+
+    const upperStatus = payload.status.toUpperCase();
+    if (upperStatus !== "PAID" && upperStatus !== "SETTLED") {
+      return ok({ received: true, ignored: true, status: upperStatus });
+    }
+
+    // 2. Verifikasi silang server-to-server ke Xendit API (wajib jika token belum diset, aman dari spoofing)
+    let verifiedAmount = Math.round(Number(payload.paid_amount ?? payload.amount ?? 0));
+    if (isXenditConfigured()) {
+      const liveInvoice = await getXenditInvoiceByExternalId(payload.external_id);
+      const liveStatus = liveInvoice?.status?.toUpperCase();
+      if (!liveInvoice || (liveStatus !== "PAID" && liveStatus !== "SETTLED")) {
+        return err(
+          "INVALID_SIGNATURE",
+          "Status invoice Xendit belum terkonfirmasi PAID di server Xendit",
+          401
+        );
+      }
+      verifiedAmount = Math.round(Number(liveInvoice.paid_amount ?? liveInvoice.amount));
+    }
+
+    if (!Number.isSafeInteger(verifiedAmount) || verifiedAmount <= 0) {
+      return err("VALIDATION_ERROR", "Nominal pembayaran Xendit tidak valid", 400);
+    }
+
+    return markFundedAndNotify(payload.external_id, verifiedAmount);
+  }
+
+  // Fallback: Midtrans webhook
+  const parsed = MidtransWebhookSchema.safeParse(body);
+  if (!parsed.success) {
+    return zodErr(parsed.error);
+  }
+
+  const payload = parsed.data;
+  const grossAmountStr = String(payload.gross_amount);
+
+  const validSignature = verifyMidtransSignature({
+    orderId: payload.order_id,
+    statusCode: payload.status_code,
+    grossAmount: grossAmountStr,
+    signatureKey: payload.signature_key,
+  });
+
+  if (!validSignature) {
+    return err("INVALID_SIGNATURE", "Signature webhook tidak valid", 401);
+  }
+
+  const isPaid =
+    payload.transaction_status === "settlement" ||
+    (payload.transaction_status === "capture" &&
+      payload.fraud_status !== "challenge");
+
+  if (!isPaid) {
+    return ok({ received: true, ignored: true, status: payload.transaction_status });
+  }
+
+  const paidAmount = Math.round(Number(grossAmountStr));
+  if (!Number.isSafeInteger(paidAmount) || paidAmount <= 0) {
+    return err("VALIDATION_ERROR", "Nominal gross_amount tidak valid", 400);
+  }
+
+  return markFundedAndNotify(payload.order_id, paidAmount);
 }

@@ -3,7 +3,11 @@ import { getAuthenticatedUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { createSnapInvoice } from "@/lib/payment-gateway";
+import {
+  createSnapInvoice,
+  getXenditInvoiceByExternalId,
+  isXenditConfigured,
+} from "@/lib/payment-gateway";
 import { notifyUsers } from "@/lib/notifications";
 import { processDisbursementAndRecord } from "@/lib/payout";
 import { isBlacklisted } from "@/lib/tx-code";
@@ -56,6 +60,60 @@ export async function GET(
       .single();
     if (cancelled) {
       Object.assign(tx, cancelled);
+    }
+  }
+
+  // Lazy Sync Xendit Invoice (agar checkout Xendit Sandbox di localhost langsung terverifikasi tanpa menunggu webhook)
+  if (
+    tx.status === "PENDING_PAYMENT" &&
+    tx.buyer_id &&
+    tx.pg_reference_id &&
+    isXenditConfigured()
+  ) {
+    try {
+      const xndInv = await getXenditInvoiceByExternalId(tx.pg_reference_id as string);
+      const xndStatus = xndInv?.status?.toUpperCase();
+      if (xndInv && (xndStatus === "PAID" || xndStatus === "SETTLED")) {
+        const paidAmount = Math.round(Number(xndInv.paid_amount ?? xndInv.amount));
+        const { data: rpcData, error: rpcErr } = await admin.rpc(
+          "mark_transaction_funded_with_lock",
+          {
+            p_pg_ref: tx.pg_reference_id as string,
+            p_paid_amount: paidAmount,
+          }
+        );
+        if (!rpcErr) {
+          const { data: refreshed } = await admin
+            .from("transactions")
+            .select("*")
+            .eq("id", tx.id)
+            .single();
+          if (refreshed) {
+            Object.assign(tx, refreshed);
+          }
+
+          const rpcRes = rpcData as { idempotent?: boolean } | null;
+          if (rpcRes && !rpcRes.idempotent) {
+            const code = tx.tx_code as string;
+            await notifyUsers([
+              {
+                userId: tx.seller_id as string,
+                txCode: code,
+                title: `Dana Rp ${Number(tx.buyer_total).toLocaleString("id-ID")} sudah diamankan`,
+                body: `Pembayaran untuk "${tx.title}" terverifikasi via Xendit. Silakan serahkan detail akun di Deal Room agar dana segera cair.`,
+              },
+              {
+                userId: tx.buyer_id as string,
+                txCode: code,
+                title: "Pembayaran terverifikasi",
+                body: `Pembayaran Rp ${Number(tx.buyer_total).toLocaleString("id-ID")} untuk "${tx.title}" sudah masuk Escrow.`,
+              },
+            ]);
+          }
+        }
+      }
+    } catch {
+      // Abaikan error sementara saat polling Xendit agar halaman room tetap terbuka
     }
   }
 
