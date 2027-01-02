@@ -17,7 +17,11 @@ const BENEFITS = [
 function AuthPanel() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const nextPath = searchParams.get("next") || "/dashboard";
+  const rawNext = searchParams.get("next");
+  const nextPath =
+    rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")
+      ? rawNext
+      : "/dashboard";
 
   const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset">(
     searchParams.get("mode") === "reset" ? "reset" : "login"
@@ -26,7 +30,8 @@ function AuthPanel() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(searchParams.get("error"));
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -124,6 +129,28 @@ function AuthPanel() {
       setErrorMsg("Terjadi kesalahan saat autentikasi.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleGoogleLogin() {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setGoogleLoading(true);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
+        },
+      });
+      if (error) {
+        setErrorMsg(error.message);
+        setGoogleLoading(false);
+      }
+    } catch {
+      setErrorMsg("Gagal memulai login Google.");
+      setGoogleLoading(false);
     }
   }
 
@@ -280,7 +307,7 @@ function AuthPanel() {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || googleLoading}
             className="inline-flex h-12 w-full items-center justify-center rounded-xl bg-primary text-[14.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px disabled:pointer-events-none disabled:bg-surface-strong disabled:text-subtle-foreground"
           >
             {loading
@@ -294,6 +321,45 @@ function AuthPanel() {
                     : "Simpan kata sandi baru"}
           </button>
         </form>
+
+        {(mode === "login" || mode === "register") && (
+          <>
+            <div className="my-5 flex items-center gap-3">
+              <span className="h-px flex-1 bg-border" aria-hidden />
+              <span className="font-mono text-[10.5px] uppercase tracking-[0.14em] text-subtle-foreground">
+                atau
+              </span>
+              <span className="h-px flex-1 bg-border" aria-hidden />
+            </div>
+
+            <button
+              type="button"
+              disabled={loading || googleLoading}
+              onClick={handleGoogleLogin}
+              className="inline-flex h-12 w-full items-center justify-center gap-2.5 rounded-xl border border-border-strong bg-card text-[14px] font-semibold text-foreground transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-60"
+            >
+              <svg className="size-4 shrink-0" viewBox="0 0 24 24" aria-hidden>
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                />
+              </svg>
+              {googleLoading ? "Mengarahkan ke Google…" : "Lanjutkan dengan Google"}
+            </button>
+          </>
+        )}
 
         <p className="mt-4 text-center text-[12px] leading-relaxed text-muted-foreground">
           {mode === "login" ? "Belum punya akun? " : "Sudah ingat akun? "}
