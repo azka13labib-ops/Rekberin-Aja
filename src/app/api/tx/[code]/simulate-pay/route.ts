@@ -14,10 +14,14 @@ export async function POST(
   _request: NextRequest,
   context: { params: Promise<{ code: string }> }
 ) {
-  if (!isSandboxSimulator()) {
+  const isProdPg = process.env.PG_IS_PRODUCTION === "true";
+  const isSandboxMode =
+    isSandboxSimulator() || process.env.NEXT_PUBLIC_SANDBOX_MODE === "true";
+
+  if (isProdPg || !isSandboxMode) {
     return err(
       "FORBIDDEN",
-      "Simulasi pembayaran hanya tersedia pada mode Sandbox lokal",
+      "Simulasi pembayaran hanya tersedia pada mode Sandbox",
       403
     );
   }
