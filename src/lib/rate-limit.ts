@@ -28,7 +28,7 @@ function getUpstashLimiter(limit: number, windowSeconds: number): Ratelimit {
     limiter = new Ratelimit({
       redis,
       limiter: Ratelimit.slidingWindow(limit, `${windowSeconds} s`),
-      prefix: "rekberflow:rl",
+      prefix: "rekberin:rl",
     });
     limiterCache.set(key, limiter);
   }

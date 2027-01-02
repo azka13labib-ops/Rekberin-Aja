@@ -7,7 +7,7 @@ export async function sendAdminAlert(params: {
   metadata?: Record<string, unknown>;
 }): Promise<void> {
   const webhookUrl = process.env.ADMIN_ALERT_WEBHOOK_URL?.trim();
-  const prefix = `[RekberFlow ${params.level}] ${params.title}`;
+  const prefix = `[Rekberin ${params.level}] ${params.title}`;
 
   if (!webhookUrl) {
     console.warn(prefix, params.message, params.metadata ?? {});

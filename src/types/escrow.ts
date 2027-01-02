@@ -180,6 +180,8 @@ export interface EscrowTransaction {
   seller_id: string;
   buyer_id: string | null;
   seller_payout_account_id: string;
+  buyer_refund_account_id?: string | null;
+  viewer_role?: "SELLER" | "BUYER";
   item_amount: number;
   admin_fee: number;
   buyer_total: number;

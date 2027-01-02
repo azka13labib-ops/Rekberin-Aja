@@ -31,7 +31,7 @@ export async function getAuthenticatedUser(): Promise<AuthenticatedContext | nul
 
   if (!profile) {
     // Fallback: ensure profile row exists if trigger hadn't run
-    const fallbackEmail = user.email ?? `${user.id}@rekberflow.local`;
+    const fallbackEmail = user.email ?? `${user.id}@rekberin.local`;
     const fallbackName =
       (user.user_metadata?.full_name as string | undefined) ??
       fallbackEmail.split("@")[0] ??

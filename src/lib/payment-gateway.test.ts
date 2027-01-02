@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { describe, expect, it } from "vitest";
 import {
   executeDisbursement,
+  verifyBankAccountInquiry,
   verifyMidtransSignature,
 } from "@/lib/payment-gateway";
 import { generateTxCode, normalizeIdentifier } from "@/lib/tx-code";
@@ -60,6 +61,51 @@ describe("TC-03 & TC-12: Payment Gateway Security & Simulator", () => {
       txCode: "RF-TEST02",
     });
     expect(okRes.success).toBe(true);
+  });
+
+  it("fail-closed pada mode produksi jika PG_IRIS_API_KEY belum diisi", async () => {
+    const prevProd = process.env.PG_IS_PRODUCTION;
+    const prevIris = process.env.PG_IRIS_API_KEY;
+    try {
+      process.env.PG_IS_PRODUCTION = "true";
+      delete process.env.PG_IRIS_API_KEY;
+
+      const res = await executeDisbursement({
+        payoutReferenceId: "PAYOUT-PROD-1",
+        amount: 250_000,
+        bankCode: "BCA",
+        accountNumber: "1234567890",
+        accountHolder: "Prod Seller",
+        txCode: "RF-PROD01",
+      });
+      expect(res.success).toBe(false);
+      expect(res.errorMessage).toContain("PRODUCTION_DISBURSEMENT_NOT_CONFIGURED");
+    } finally {
+      if (prevProd === undefined) delete process.env.PG_IS_PRODUCTION;
+      else process.env.PG_IS_PRODUCTION = prevProd;
+      if (prevIris === undefined) delete process.env.PG_IRIS_API_KEY;
+      else process.env.PG_IRIS_API_KEY = prevIris;
+    }
+  });
+
+  it("memvalidasi format rekening bank dan e-wallet pada Account Inquiry", async () => {
+    const badWallet = await verifyBankAccountInquiry({
+      bankCode: "DANA",
+      accountNumber: "12345678",
+    });
+    expect(badWallet.valid).toBe(false);
+
+    const okWallet = await verifyBankAccountInquiry({
+      bankCode: "DANA",
+      accountNumber: "081234567890",
+    });
+    expect(okWallet.valid).toBe(true);
+
+    const okBank = await verifyBankAccountInquiry({
+      bankCode: "BCA",
+      accountNumber: "1234567890",
+    });
+    expect(okBank.valid).toBe(true);
   });
 
   it("menghasilkan kode RF-XXXXXX dan menormalisasi identifier blacklist", () => {

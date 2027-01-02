@@ -58,7 +58,7 @@ export function verifyMidtransSignature(params: {
 }): boolean {
   const serverKey =
     params.serverKeyOverride ??
-    (getMidtransServerKey() || "rekberflow-local-sandbox-key");
+    (getMidtransServerKey() || "rekberin-local-sandbox-key");
 
   const payload = `${params.orderId}${params.statusCode}${params.grossAmount}${serverKey}`;
   const expectedHex = crypto
@@ -125,8 +125,8 @@ export async function createSnapInvoice(
       ],
       enabled_payments: enabledPayments,
       customer_details: {
-        first_name: params.customerName || "Buyer RekberFlow",
-        email: params.customerEmail || "buyer@rekberflow.local",
+        first_name: params.customerName || "Buyer Rekberin",
+        email: params.customerEmail || "buyer@rekberin.local",
       },
       callbacks: {
         finish: `${appUrl}/tx/${params.txCode}`,
@@ -153,11 +153,78 @@ export async function createSnapInvoice(
 
 /**
  * Eksekusi disbursement (pencairan dana ke rekening Seller / refund ke Buyer).
- * Dalam mode simulator: rekening yang diawali "0000" sengaja disimulasikan gagal (untuk TC-12).
+ * - Mode produksi (PG_IS_PRODUCTION=true): FAIL-CLOSED jika kredensial Iris/Disbursement nyata tidak tersedia,
+ *   agar sistem tidak pernah memalsukan SUCCEEDED pada transaksi uang asli.
+ * - Mode sandbox/simulator: rekening diawali "0000" sengaja ditolak untuk uji TC-12.
  */
 export async function executeDisbursement(
   params: DisbursementParams
 ): Promise<DisbursementResult> {
+  if (isProductionPg()) {
+    const irisApiKey = process.env.PG_IRIS_API_KEY?.trim();
+    if (!irisApiKey) {
+      return {
+        success: false,
+        providerReferenceId: params.payoutReferenceId,
+        errorMessage:
+          "PRODUCTION_DISBURSEMENT_NOT_CONFIGURED: PG_IRIS_API_KEY belum dikonfigurasi untuk pencairan uang asli.",
+        isSimulator: false,
+      };
+    }
+
+    // Midtrans Iris Production Payout API
+    const authHeader = Buffer.from(`${irisApiKey}:`).toString("base64");
+    const irisUrl =
+      process.env.PG_IRIS_BASE_URL?.trim() ||
+      "https://app.midtrans.com/iris/api/v1/payouts";
+
+    try {
+      const res = await fetch(irisUrl, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Basic ${authHeader}`,
+          "X-Idempotency-Key": params.payoutReferenceId,
+        },
+        body: JSON.stringify({
+          payouts: [
+            {
+              beneficiary_name: params.accountHolder,
+              beneficiary_account: params.accountNumber,
+              beneficiary_bank: params.bankCode.toLowerCase(),
+              amount: String(params.amount),
+              notes: `Rekberin ${params.txCode}`,
+            },
+          ],
+        }),
+      });
+
+      if (!res.ok) {
+        const text = await res.text();
+        return {
+          success: false,
+          providerReferenceId: params.payoutReferenceId,
+          errorMessage: `IRIS_API_ERROR: ${res.status} ${text.slice(0, 200)}`,
+          isSimulator: false,
+        };
+      }
+
+      return {
+        success: true,
+        providerReferenceId: `IRIS-${params.payoutReferenceId}`,
+        isSimulator: false,
+      };
+    } catch (error) {
+      return {
+        success: false,
+        providerReferenceId: params.payoutReferenceId,
+        errorMessage: `IRIS_NETWORK_ERROR: ${error instanceof Error ? error.message : "unknown"}`,
+        isSimulator: false,
+      };
+    }
+  }
+
   if (params.accountNumber.startsWith("0000")) {
     return {
       success: false,
@@ -168,21 +235,105 @@ export async function executeDisbursement(
     };
   }
 
-  const serverKey = getMidtransServerKey();
-  if (!serverKey) {
+  return {
+    success: true,
+    providerReferenceId: `SIM-${params.payoutReferenceId}`,
+    isSimulator: true,
+  };
+}
+
+export interface AccountInquiryResult {
+  valid: boolean;
+  accountName?: string;
+  reason?: string;
+  isSimulator: boolean;
+}
+
+const EWALLET_CODES = new Set(["DANA", "OVO", "GOPAY", "SHOPEEPAY"]);
+
+/**
+ * Validasi nomor rekening / e-wallet (Account Inquiry).
+ * - Jika PG_IRIS_API_KEY tersedia, memanggil Midtrans Iris account_validation API.
+ * - Jika mode Sandbox/Simulator, memvalidasi format nomor bank/e-wallet Indonesia.
+ */
+export async function verifyBankAccountInquiry(params: {
+  bankCode: string;
+  accountNumber: string;
+}): Promise<AccountInquiryResult> {
+  const bank = params.bankCode.trim().toUpperCase();
+  const num = params.accountNumber.trim();
+
+  if (EWALLET_CODES.has(bank)) {
+    if (!/^08[0-9]{8,12}$/.test(num)) {
+      return {
+        valid: false,
+        reason: `Nomor ${bank} harus berupa nomor HP Indonesia (awalan 08, 10–14 digit).`,
+        isSimulator: true,
+      };
+    }
+  } else if (!/^[0-9]{8,16}$/.test(num)) {
     return {
-      success: true,
-      providerReferenceId: `SIM-${params.payoutReferenceId}`,
+      valid: false,
+      reason: `Nomor rekening ${bank} harus 8–16 digit angka.`,
       isSimulator: true,
     };
   }
 
-  // Midtrans Iris / Disbursement Sandbox adapter placeholder:
-  // Di Sandbox Midtrans tanpa Iris merchant aktif, kita log dan kembalikan sukses sandbox
-  // sehingga alur MVP tetap berjalan mulus tanpa error kredensial Iris terpisah.
-  return {
-    success: true,
-    providerReferenceId: `PG-${params.payoutReferenceId}`,
-    isSimulator: false,
-  };
+  const irisApiKey = process.env.PG_IRIS_API_KEY?.trim();
+  if (!irisApiKey) {
+    return {
+      valid: true,
+      accountName: num.startsWith("0000")
+        ? "SIMULATOR FAIL TEST ACCOUNT"
+        : `TERVERIFIKASI (${bank} ${num.slice(-4)})`,
+      isSimulator: true,
+    };
+  }
+
+  const authHeader = Buffer.from(`${irisApiKey}:`).toString("base64");
+  const baseUrl =
+    process.env.PG_IRIS_BASE_URL?.trim().replace(/\/payouts\/?$/, "") ||
+    "https://app.midtrans.com/iris/api/v1";
+
+  try {
+    const res = await fetch(
+      `${baseUrl}/account_validation?bank=${encodeURIComponent(bank.toLowerCase())}&account=${encodeURIComponent(num)}`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Basic ${authHeader}`,
+        },
+      }
+    );
+
+    if (!res.ok) {
+      return {
+        valid: false,
+        reason: "Rekening tidak ditemukan pada sistem bank.",
+        isSimulator: false,
+      };
+    }
+
+    const json = (await res.json()) as { account_name?: string };
+    if (!json.account_name) {
+      return {
+        valid: false,
+        reason: "Nama pemilik rekening tidak ditemukan.",
+        isSimulator: false,
+      };
+    }
+
+    return {
+      valid: true,
+      accountName: json.account_name,
+      isSimulator: false,
+    };
+  } catch {
+    return {
+      valid: false,
+      reason: "Gagal menghubungi layanan Account Inquiry.",
+      isSimulator: false,
+    };
+  }
 }
