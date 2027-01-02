@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, Landmark, Plus, Trash2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, Landmark, Plus, Star, Trash2 } from "lucide-react";
 import { AppHeader } from "@/components/app-header";
 import { StatusPill } from "@/components/status-badge";
 import { createClient } from "@/lib/supabase/client";
@@ -29,8 +29,11 @@ export default function PayoutSettingsPage() {
   const [accountHolder, setAccountHolder] = useState("");
   const [isDefault, setIsDefault] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verifiedName, setVerifiedName] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
+  const [busyDefaultId, setBusyDefaultId] = useState<string | null>(null);
 
   const loadAccounts = useCallback(async () => {
     setLoading(true);
@@ -83,9 +86,64 @@ export default function PayoutSettingsPage() {
       }
       setAccountNumber("");
       setAccountHolder("");
+      setVerifiedName(null);
       await loadAccounts();
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleVerifyInquiry() {
+    setErrorMsg(null);
+    setVerifiedName(null);
+    if (accountNumber.length < 5) {
+      setErrorMsg("Masukkan nomor rekening/e-wallet terlebih dahulu.");
+      return;
+    }
+    setVerifying(true);
+    try {
+      const res = await fetch("/api/payout-accounts/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bankCode, accountNumber }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { accountName?: string };
+        error?: { message: string };
+      };
+      if (!res.ok || !json.ok) {
+        setErrorMsg(json.error?.message ?? "Rekening tidak valid");
+        return;
+      }
+      if (json.data?.accountName) {
+        setVerifiedName(json.data.accountName);
+        if (!accountHolder.trim()) {
+          setAccountHolder(json.data.accountName);
+        }
+      }
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  async function handleSetDefault(id: string) {
+    setErrorMsg(null);
+    setBusyDefaultId(id);
+    try {
+      const res = await fetch("/api/payout-accounts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const json = (await res.json()) as { ok: boolean; error?: { message: string } };
+      if (!res.ok || !json.ok) {
+        setErrorMsg(json.error?.message ?? "Gagal mengubah rekening utama");
+        return;
+      }
+      await loadAccounts();
+    } finally {
+      setBusyDefaultId(null);
     }
   }
 
@@ -174,17 +232,36 @@ export default function PayoutSettingsPage() {
                   <label htmlFor="account-number" className="text-[13px] font-medium text-foreground">
                     Nomor rekening / HP
                   </label>
-                  <input
-                    id="account-number"
-                    type="text"
-                    required
-                    inputMode="numeric"
-                    pattern="[0-9]{5,25}"
-                    value={accountNumber}
-                    onChange={(event) => setAccountNumber(event.target.value.replace(/[^0-9]/g, ""))}
-                    placeholder="1234567890"
-                    className={`${inputClass} font-mono tabular-nums`}
-                  />
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      id="account-number"
+                      type="text"
+                      required
+                      inputMode="numeric"
+                      pattern="[0-9]{5,25}"
+                      value={accountNumber}
+                      onChange={(event) => {
+                        setAccountNumber(event.target.value.replace(/[^0-9]/g, ""));
+                        setVerifiedName(null);
+                      }}
+                      placeholder="1234567890"
+                      className="h-12 min-w-0 flex-1 rounded-xl border border-border bg-card px-4 font-mono text-[15px] tabular-nums text-foreground outline-none transition-colors placeholder:text-subtle-foreground focus:border-primary focus:ring-4 focus:ring-primary/10"
+                    />
+                    <button
+                      type="button"
+                      disabled={verifying || accountNumber.length < 5}
+                      onClick={handleVerifyInquiry}
+                      className="h-12 shrink-0 rounded-xl border border-border-strong bg-surface px-3.5 text-[12.5px] font-semibold text-foreground transition-colors hover:bg-card disabled:opacity-50"
+                    >
+                      {verifying ? "Cek…" : "Cek Nama"}
+                    </button>
+                  </div>
+                  {verifiedName && (
+                    <p className="mt-1.5 flex items-center gap-1.5 font-mono text-[11.5px] text-success-strong">
+                      <CheckCircle2 className="size-3.5" aria-hidden />
+                      Terdeteksi: {verifiedName}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -274,15 +351,28 @@ export default function PayoutSettingsPage() {
                         </div>
                         <p className="mt-1 truncate text-[12.5px] text-muted-foreground">{account.account_holder}</p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(account.id)}
-                        disabled={busyDeleteId === account.id}
-                        aria-label={`Hapus rekening ${account.bank_code} ${account.account_number}`}
-                        className="grid size-9 shrink-0 place-items-center rounded-lg border border-border text-muted-foreground transition-colors hover:border-danger/40 hover:bg-danger-soft hover:text-danger-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50"
-                      >
-                        <Trash2 className="size-4" aria-hidden />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {!account.is_default && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetDefault(account.id)}
+                            disabled={busyDefaultId === account.id}
+                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-border-strong bg-card px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-surface disabled:opacity-50"
+                          >
+                            <Star className="size-3.5" aria-hidden />
+                            {busyDefaultId === account.id ? "…" : "Jadikan Utama"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(account.id)}
+                          disabled={busyDeleteId === account.id}
+                          aria-label={`Hapus rekening ${account.bank_code} ${account.account_number}`}
+                          className="grid size-9 shrink-0 place-items-center rounded-lg border border-border text-muted-foreground transition-colors hover:border-danger/40 hover:bg-danger-soft hover:text-danger-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50"
+                        >
+                          <Trash2 className="size-4" aria-hidden />
+                        </button>
+                      </div>
                     </li>
                   ))}
                 </ul>

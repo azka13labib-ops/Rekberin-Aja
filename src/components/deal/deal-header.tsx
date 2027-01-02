@@ -6,14 +6,16 @@ import { Brand } from "@/components/brand";
 import { CopyButton } from "@/components/copy-button";
 import { useCountdown } from "@/hooks/use-countdown";
 import { formatClock } from "@/lib/format";
-import type { TransactionStatus } from "@/types/escrow";
+import type { PayoutMode, TransactionStatus } from "@/types/escrow";
 
 function TimerBadge({
   status,
+  payoutMode,
   expiresAt,
   autoReleaseAt,
 }: {
   status: TransactionStatus;
+  payoutMode?: PayoutMode;
   expiresAt: string;
   autoReleaseAt: string | null;
 }) {
@@ -30,13 +32,18 @@ function TimerBadge({
   }
 
   if (status === "DELIVERED") {
+    const isHold = payoutMode === "HOLD_GARANSI";
     return (
       <span
-        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 font-mono text-[11.5px] font-medium tabular-nums text-foreground"
-        title="Batas waktu auto-release"
+        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[11.5px] font-medium tabular-nums ${
+          isHold
+            ? "border-warning/25 bg-warning-soft text-warning-strong"
+            : "border-border bg-surface text-foreground"
+        }`}
+        title={isHold ? "Masa Hold Garansi anti-hackback" : "Batas waktu auto-release"}
       >
-        <TimerReset className="size-3.5 text-primary" aria-hidden />
-        Auto-Release {formatClock(releaseSeconds ?? 0, true)}
+        <TimerReset className={`size-3.5 ${isHold ? "text-warning-strong" : "text-primary"}`} aria-hidden />
+        {isHold ? "Hold Garansi" : "Auto-Release"} {formatClock(releaseSeconds ?? 0, true)}
       </span>
     );
   }
@@ -79,12 +86,14 @@ export function DealHeader({
   code,
   shareUrl,
   status,
+  payoutMode,
   expiresAt,
   autoReleaseAt,
 }: {
   code: string;
   shareUrl: string;
   status: TransactionStatus;
+  payoutMode?: PayoutMode;
   expiresAt: string;
   autoReleaseAt: string | null;
 }) {
@@ -101,7 +110,12 @@ export function DealHeader({
           <CopyButton value={shareUrl} iconOnly label="Salin link room" className="size-7 rounded-md border-0 bg-card" />
         </div>
         <div className="ml-auto flex min-w-0 items-center gap-2">
-          <TimerBadge status={status} expiresAt={expiresAt} autoReleaseAt={autoReleaseAt} />
+          <TimerBadge
+            status={status}
+            payoutMode={payoutMode}
+            expiresAt={expiresAt}
+            autoReleaseAt={autoReleaseAt}
+          />
           <Link
             href="/dashboard"
             className="hidden rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-muted-foreground transition-colors hover:bg-surface hover:text-foreground sm:inline-block"

@@ -26,7 +26,7 @@ import { PayoutBadge, StatusBadge, StatusPill } from "@/components/status-badge"
 import { formatDateTimeLabel, formatRupiah, formatTimeLabel } from "@/lib/format";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
-import type { DisputeRecord, EscrowTransaction, TransactionMessage } from "@/types/escrow";
+import type { DisputeRecord, EscrowTransaction, PayoutAccount, TransactionMessage } from "@/types/escrow";
 
 type ViewerRole = "SELLER" | "BUYER" | "ADMIN" | "GUEST";
 
@@ -57,6 +57,17 @@ export default function TransactionRoomPage() {
   const [messages, setMessages] = useState<TransactionMessage[]>([]);
   const [dispute, setDispute] = useState<DisputeRecord | null>(null);
   const [viewerRole, setViewerRole] = useState<ViewerRole>("GUEST");
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [hasBuyer, setHasBuyer] = useState(false);
+  const [parties, setParties] = useState<{ sellerName: string; buyerName: string | null } | null>(null);
+  const [sellerPayoutAccount, setSellerPayoutAccount] = useState<{
+    id: string;
+    bank_code: string;
+    account_number: string;
+    account_holder: string;
+  } | null>(null);
+  const [myAccounts, setMyAccounts] = useState<PayoutAccount[]>([]);
+  const [swapAccountId, setSwapAccountId] = useState("");
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -84,6 +95,15 @@ export default function TransactionRoomPage() {
           messages: TransactionMessage[];
           dispute: DisputeRecord | null;
           viewerRole: ViewerRole;
+          isAuthenticated?: boolean;
+          hasBuyer?: boolean;
+          parties?: { sellerName: string; buyerName: string | null };
+          sellerPayoutAccount?: {
+            id: string;
+            bank_code: string;
+            account_number: string;
+            account_holder: string;
+          } | null;
         };
         error?: { message: string };
       };
@@ -95,6 +115,10 @@ export default function TransactionRoomPage() {
       setMessages(json.data.messages);
       setDispute(json.data.dispute);
       setViewerRole(json.data.viewerRole);
+      setIsAuthenticated(Boolean(json.data.isAuthenticated));
+      setHasBuyer(Boolean(json.data.hasBuyer ?? json.data.transaction.buyer_id));
+      setParties(json.data.parties ?? null);
+      setSellerPayoutAccount(json.data.sellerPayoutAccount ?? null);
       setErrorMsg(null);
     } catch {
       setErrorMsg("Gagal menghubungi server");
@@ -108,6 +132,19 @@ export default function TransactionRoomPage() {
   }, [fetchRoom]);
 
   useEffect(() => {
+    if (!tx || tx.payout_status !== "FAILED") return;
+    if (viewerRole !== "SELLER" && viewerRole !== "BUYER") return;
+    fetch("/api/payout-accounts")
+      .then((res) => res.json())
+      .then((json: { ok: boolean; data?: { accounts: PayoutAccount[] } }) => {
+        const list = json.data?.accounts ?? [];
+        setMyAccounts(list);
+        if (list[0]) setSwapAccountId(list[0].id);
+      })
+      .catch(() => undefined);
+  }, [tx, viewerRole]);
+
+  useEffect(() => {
     if (!tx?.id || viewerRole === "GUEST") return;
     const supabase = createClient();
     const channel = supabase
@@ -117,6 +154,10 @@ export default function TransactionRoomPage() {
         { event: "INSERT", schema: "public", table: "transaction_messages", filter: `transaction_id=eq.${tx.id}` },
         (payload) => {
           const newMsg = payload.new as TransactionMessage;
+          if (newMsg.attachment_url?.startsWith("storage://evidence/")) {
+            void fetchRoom();
+            return;
+          }
           setMessages((prev) => (prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg]));
         }
       )
@@ -141,12 +182,16 @@ export default function TransactionRoomPage() {
   const checkedCount = useMemo(() => checklist.filter(Boolean).length, [checklist]);
   const allChecked = checkedCount === CHECKLIST_ITEMS.length;
 
-  async function runAction(endpoint: string, payload?: Record<string, unknown>) {
+  async function runAction(
+    endpoint: string,
+    payload?: Record<string, unknown>,
+    method: "POST" | "PATCH" = "POST"
+  ) {
     setActionError(null);
     setBusyAction(true);
     try {
       const res = await fetch(endpoint, {
-        method: "POST",
+        method,
         headers: { "Content-Type": "application/json" },
         body: payload ? JSON.stringify(payload) : undefined,
       });
@@ -272,6 +317,11 @@ export default function TransactionRoomPage() {
   const finished = tx.status === "COMPLETED";
   const chatActive = ["FUNDED", "DELIVERED", "DISPUTED"].includes(tx.status);
   const canDispute = (tx.status === "FUNDED" || tx.status === "DELIVERED") && (viewerRole === "SELLER" || viewerRole === "BUYER");
+  const isHoldActive =
+    tx.status === "DELIVERED" &&
+    tx.payout_mode === "HOLD_GARANSI" &&
+    Boolean(tx.auto_release_at) &&
+    new Date(tx.auto_release_at as string).getTime() > Date.now();
 
   const shareUrl = typeof window === "undefined" ? "" : `${window.location.origin}/tx/${tx.tx_code}`;
 
@@ -281,6 +331,7 @@ export default function TransactionRoomPage() {
         code={tx.tx_code}
         shareUrl={shareUrl}
         status={tx.status}
+        payoutMode={tx.payout_mode}
         expiresAt={tx.expires_at}
         autoReleaseAt={tx.auto_release_at}
       />
@@ -448,8 +499,8 @@ export default function TransactionRoomPage() {
             <section aria-label="Ringkasan escrow" className="rounded-2xl border border-border bg-card p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <StatusPill tone="primary" dot={false}>
-                    {BEARER_NOTE[tx.fee_bearer]}
+                  <StatusPill tone={viewerRole === "GUEST" ? "neutral" : "primary"} dot={false}>
+                    Anda: {roleLabel(viewerRole)}
                   </StatusPill>
                   <StatusBadge status={tx.status} />
                 </div>
@@ -501,6 +552,31 @@ export default function TransactionRoomPage() {
                     {formatRupiah(Number(tx.seller_net))}
                   </dd>
                 </div>
+                {parties && (
+                  <div className="space-y-1.5 border-t border-border pt-2.5 text-[12.5px]">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="text-muted-foreground">Penjual</dt>
+                      <dd className="truncate font-medium text-foreground">{parties.sellerName}</dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="text-muted-foreground">Pembeli</dt>
+                      <dd className="truncate font-medium text-foreground">
+                        {parties.buyerName ?? "Belum bergabung"}
+                      </dd>
+                    </div>
+                  </div>
+                )}
+                {sellerPayoutAccount && (
+                  <div className="rounded-lg border border-border bg-surface px-3 py-2 text-[11.5px]">
+                    <p className="font-mono text-[10px] uppercase tracking-[0.1em] text-subtle-foreground">
+                      Rekening tujuan penjual
+                    </p>
+                    <p className="mt-0.5 font-mono font-medium text-foreground">
+                      {sellerPayoutAccount.bank_code} · {sellerPayoutAccount.account_number}
+                    </p>
+                    <p className="text-muted-foreground">{sellerPayoutAccount.account_holder}</p>
+                  </div>
+                )}
               </dl>
 
               {actionError && (
@@ -579,25 +655,38 @@ export default function TransactionRoomPage() {
               <div className="mt-5 border-t border-border pt-5">
                 {tx.status === "PENDING_PAYMENT" && viewerRole === "GUEST" && (
                   <div className="space-y-3">
-                    <p className="text-[13px] leading-relaxed text-muted-foreground">
-                      Masuk atau daftar untuk bergabung sebagai pembeli di room ini.
-                    </p>
-                    <Link
-                      href={`/auth?next=/tx/${tx.tx_code}`}
-                      className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                    >
-                      Masuk untuk gabung
-                      <ArrowRight className="size-4" aria-hidden />
-                    </Link>
-                    {!tx.buyer_id && (
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => runAction(`/api/tx/${tx.tx_code}`)}
-                        className="inline-flex h-11 w-full items-center justify-center rounded-xl border border-border-strong bg-card text-[13.5px] font-semibold text-foreground transition-colors hover:bg-surface disabled:opacity-50"
-                      >
-                        {busyAction ? "Memproses…" : "Gabung room tanpa akun"}
-                      </button>
+                    {hasBuyer ? (
+                      <p className="rounded-xl border border-warning/25 bg-warning-soft px-3.5 py-2.5 text-[12.5px] leading-relaxed text-warning-strong">
+                        Room ini sudah diisi oleh pembeli lain. Jika Anda pembeli tersebut, silakan masuk dengan akun yang digunakan.
+                      </p>
+                    ) : !isAuthenticated ? (
+                      <>
+                        <p className="text-[13px] leading-relaxed text-muted-foreground">
+                          Masuk atau daftar akun terlebih dahulu untuk bergabung sebagai pembeli dan membuka akses pembayaran.
+                        </p>
+                        <Link
+                          href={`/auth?next=/tx/${tx.tx_code}`}
+                          className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        >
+                          Masuk / Daftar untuk gabung
+                          <ArrowRight className="size-4" aria-hidden />
+                        </Link>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-[13px] leading-relaxed text-muted-foreground">
+                          Periksa judul barang dan total bayar di atas. Klik tombol di bawah untuk mengunci posisi sebagai pembeli di room ini.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => runAction(`/api/tx/${tx.tx_code}`)}
+                          className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50"
+                        >
+                          {busyAction ? "Memproses…" : "Gabung sebagai Pembeli"}
+                          <ArrowRight className="size-4" aria-hidden />
+                        </button>
+                      </>
                     )}
                   </div>
                 )}
@@ -629,14 +718,39 @@ export default function TransactionRoomPage() {
                       Tagihan berakhir sesuai hitung mundur di atas. Dana otomatis masuk escrow setelah pembayaran
                       terverifikasi.
                     </p>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => runAction(`/api/tx/${tx.tx_code}/leave`)}
+                      className="mt-3 inline-flex h-9 w-full items-center justify-center rounded-xl border border-border-strong bg-card text-[12.5px] font-medium text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:opacity-50"
+                    >
+                      Keluar dari room (batal beli)
+                    </button>
                   </>
                 )}
 
                 {tx.status === "PENDING_PAYMENT" && viewerRole === "SELLER" && (
-                  <p className="text-[13px] leading-relaxed text-muted-foreground">
-                    Bagikan link room ini ke pembeli. Jangan serahkan akun sebelum status berubah menjadi{" "}
-                    <span className="font-mono text-[12px] font-semibold text-primary-strong">Dana ditahan</span>.
-                  </p>
+                  <div className="space-y-3">
+                    <div className="rounded-xl border border-border bg-surface px-3.5 py-3 text-[12.5px] leading-relaxed text-muted-foreground">
+                      <p className="font-semibold text-foreground">
+                        {hasBuyer
+                          ? "Pembeli sudah bergabung — menunggu pembayaran"
+                          : "Menunggu pembeli bergabung lewat link room"}
+                      </p>
+                      <p className="mt-1">
+                        Bagikan link room ini ke pembeli. Jangan serahkan akun sebelum status berubah menjadi{" "}
+                        <span className="font-mono text-[12px] font-semibold text-primary-strong">Dana ditahan</span>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => runAction(`/api/tx/${tx.tx_code}/cancel`)}
+                      className="inline-flex h-10 w-full items-center justify-center rounded-xl border border-danger/25 bg-card text-[12.5px] font-semibold text-danger-strong transition-colors hover:bg-danger-soft disabled:opacity-50"
+                    >
+                      {busyAction ? "Membatalkan…" : "Batalkan room ini"}
+                    </button>
+                  </div>
                 )}
 
                 {tx.status === "FUNDED" && viewerRole === "SELLER" && (
@@ -657,24 +771,36 @@ export default function TransactionRoomPage() {
                 )}
 
                 {tx.status === "DELIVERED" && viewerRole === "BUYER" && (
-                  <button
-                    type="button"
-                    disabled={!allChecked || busyAction}
-                    onClick={() =>
-                      runAction(`/api/tx/${tx.tx_code}/complete`, {
-                        checklistConfirmed: true,
-                        idempotencyKey: crypto.randomUUID(),
-                      })
-                    }
-                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px disabled:pointer-events-none disabled:bg-surface-strong disabled:text-subtle-foreground"
-                  >
-                    {!allChecked && <Lock className="size-4" aria-hidden />}
-                    {allChecked
-                      ? busyAction
-                        ? "Mencairkan dana…"
-                        : "Done & cairkan dana ke penjual"
-                      : `Lengkapi checklist dulu · ${checkedCount}/3`}
-                  </button>
+                  <div className="space-y-3">
+                    {isHoldActive && tx.auto_release_at && (
+                      <div className="rounded-xl border border-warning/25 bg-warning-soft px-3.5 py-3 text-[12.5px] leading-relaxed text-warning-strong">
+                        <p className="font-semibold">Mode Hold Garansi ({tx.hold_hours} jam) aktif</p>
+                        <p className="mt-1">
+                          Dana terkunci sampai {formatDateTimeLabel(tx.auto_release_at)} untuk melindungi Anda dari risiko hackback. Jika terjadi masalah, segera ajukan komplain di bawah.
+                        </p>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!allChecked || busyAction || isHoldActive}
+                      onClick={() =>
+                        runAction(`/api/tx/${tx.tx_code}/complete`, {
+                          checklistConfirmed: true,
+                          idempotencyKey: crypto.randomUUID(),
+                        })
+                      }
+                      className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px disabled:pointer-events-none disabled:bg-surface-strong disabled:text-subtle-foreground"
+                    >
+                      {(!allChecked || isHoldActive) && <Lock className="size-4" aria-hidden />}
+                      {isHoldActive
+                        ? `Terkunci Hold Garansi (${tx.hold_hours} jam)`
+                        : allChecked
+                          ? busyAction
+                            ? "Mencairkan dana…"
+                            : "Done & cairkan dana ke penjual"
+                          : `Lengkapi checklist dulu · ${checkedCount}/3`}
+                    </button>
+                  </div>
                 )}
 
                 {tx.status === "DELIVERED" && viewerRole === "SELLER" && (
@@ -727,9 +853,47 @@ export default function TransactionRoomPage() {
                         {tx.completed_at ? ` · ${formatDateTimeLabel(tx.completed_at)}` : ""}.
                       </p>
                       {tx.payout_status === "FAILED" && (
-                        <p className="mt-2 rounded-lg bg-card/70 px-3 py-2 text-[12px] leading-relaxed text-warning-strong">
-                          Payout sedang ditangani prioritas oleh tim kami — dana Anda 100% aman.
-                        </p>
+                        <div className="mt-2.5 space-y-2 rounded-lg bg-card/90 p-3 text-[12px] leading-relaxed text-warning-strong">
+                          <p>
+                            Pencairan tertunda karena rekening gagal diproses — dana Anda 100% aman.
+                          </p>
+                          {viewerRole === "SELLER" && (
+                            myAccounts.length > 0 ? (
+                              <div className="space-y-2 pt-1">
+                                <select
+                                  aria-label="Pilih rekening pengganti"
+                                  value={swapAccountId}
+                                  onChange={(e) => setSwapAccountId(e.target.value)}
+                                  className="h-9 w-full rounded-lg border border-border bg-card px-2.5 font-mono text-[11.5px] text-foreground"
+                                >
+                                  {myAccounts.map((acc) => (
+                                    <option key={acc.id} value={acc.id}>
+                                      {acc.bank_code} · {acc.account_number} ({acc.account_holder})
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={busyAction || !swapAccountId}
+                                  onClick={() =>
+                                    runAction(
+                                      `/api/tx/${tx.tx_code}/payout-account`,
+                                      { payoutAccountId: swapAccountId },
+                                      "PATCH"
+                                    )
+                                  }
+                                  className="inline-flex h-9 w-full items-center justify-center rounded-lg bg-primary text-[12px] font-semibold text-primary-foreground hover:bg-primary-strong disabled:opacity-50"
+                                >
+                                  Ganti Rekening Tujuan Pencairan
+                                </button>
+                              </div>
+                            ) : (
+                              <Link href="/settings/payout" className="inline-block font-semibold underline underline-offset-2">
+                                Tambah rekening baru di Pengaturan Rekening
+                              </Link>
+                            )
+                          )}
+                        </div>
                       )}
                     </div>
                     <Link
@@ -745,14 +909,26 @@ export default function TransactionRoomPage() {
                 {(tx.status === "REFUNDED" || tx.status === "CANCELLED") && (
                   <>
                     <div className="rounded-xl border border-border bg-surface p-4">
-                      <p className="text-[13.5px] font-semibold text-foreground">
-                        {tx.status === "REFUNDED" ? "Dana dikembalikan ke pembeli" : "Room dibatalkan"}
-                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[13.5px] font-semibold text-foreground">
+                          {tx.status === "REFUNDED" ? "Dana dikembalikan ke pembeli" : "Room dibatalkan"}
+                        </p>
+                        {tx.status === "REFUNDED" && <PayoutBadge status={tx.payout_status} />}
+                      </div>
                       <p className="mt-1 text-[12.5px] leading-relaxed text-muted-foreground">
                         {tx.status === "REFUNDED"
                           ? "Sengketa diputus untuk pembeli. Dana escrow dikembalikan penuh."
                           : "Room dibatalkan sebelum ada pembayaran terverifikasi."}
                       </p>
+                      {tx.status === "REFUNDED" && tx.payout_status === "FAILED" && viewerRole === "BUYER" && (
+                        <p className="mt-2.5 rounded-lg border border-warning/25 bg-warning-soft px-3 py-2 text-[12px] leading-relaxed text-warning-strong">
+                          Refund tertunda karena rekening penerima belum tersedia/gagal.{" "}
+                          <Link href="/settings/payout" className="font-semibold underline underline-offset-2">
+                            Tambahkan rekening di sini
+                          </Link>{" "}
+                          lalu kabari admin.
+                        </p>
+                      )}
                     </div>
                     <Link
                       href="/dashboard"

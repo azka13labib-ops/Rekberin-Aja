@@ -5,39 +5,43 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { LogOut } from "lucide-react";
 import { Brand } from "@/components/brand";
+import { NotificationBell } from "@/components/notification-bell";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
-const LINKS = [
+const BASE_LINKS = [
   { href: "/", label: "Buat Room", exact: true },
   { href: "/dashboard", label: "Dasbor", exact: false },
   { href: "/settings/payout", label: "Rekening", exact: false },
-  { href: "/admin", label: "Admin", exact: false },
 ];
 
 export function AppHeader() {
   const pathname = usePathname();
   const router = useRouter();
+  const [userId, setUserId] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   useEffect(() => {
-    let supabase: ReturnType<typeof createClient>;
-    try {
-      supabase = createClient();
-    } catch {
-      setUserEmail(null);
-      return;
-    }
-    supabase.auth.getUser().then(({ data }) => {
-      setUserEmail(data.user?.email ?? null);
-    });
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUserEmail(session?.user?.email ?? null);
-    });
-    return () => subscription.unsubscribe();
-  }, []);
+    fetch("/api/me")
+      .then((res) => res.json())
+      .then((json: { ok: boolean; data?: { authenticated: boolean; user?: { id: string; email: string; role: string } | null } }) => {
+        if (json.ok && json.data?.authenticated && json.data.user) {
+          setUserId(json.data.user.id);
+          setUserEmail(json.data.user.email);
+          setIsAdmin(json.data.user.role === "ADMIN");
+        } else {
+          setUserId(null);
+          setUserEmail(null);
+          setIsAdmin(false);
+        }
+      })
+      .catch(() => {
+        setUserId(null);
+        setUserEmail(null);
+        setIsAdmin(false);
+      });
+  }, [pathname]);
 
   async function handleLogout() {
     try {
@@ -46,9 +50,16 @@ export function AppHeader() {
     } catch {
       // Tetap arahkan ke halaman masuk walau konfigurasi auth belum tersedia.
     }
+    setUserId(null);
+    setUserEmail(null);
+    setIsAdmin(false);
     router.push("/auth");
     router.refresh();
   }
+
+  const links = isAdmin
+    ? [...BASE_LINKS, { href: "/admin", label: "Admin", exact: false }]
+    : BASE_LINKS;
 
   function linkClass(active: boolean) {
     return cn(
@@ -63,7 +74,7 @@ export function AppHeader() {
         <Brand />
         <span className="hidden h-5 w-px bg-border sm:block" aria-hidden />
         <nav aria-label="Navigasi utama" className="hidden items-center gap-1 sm:flex">
-          {LINKS.map((link) => {
+          {links.map((link) => {
             const active = link.exact
               ? pathname === link.href
               : pathname.startsWith(link.href);
@@ -78,6 +89,7 @@ export function AppHeader() {
         <div className="ml-auto flex items-center gap-2">
           {userEmail ? (
             <>
+              {userId && <NotificationBell userId={userId} />}
               <span className="hidden max-w-[180px] truncate font-mono text-[11.5px] text-subtle-foreground md:inline">
                 {userEmail}
               </span>
@@ -102,7 +114,7 @@ export function AppHeader() {
       </div>
 
       <div className="flex items-center gap-1 overflow-x-auto border-t border-border px-4 py-1.5 no-scrollbar sm:hidden">
-        {LINKS.map((link) => {
+        {links.map((link) => {
           const active = link.exact ? pathname === link.href : pathname.startsWith(link.href);
           return (
             <Link key={link.href} href={link.href} className={linkClass(active)} aria-current={active ? "page" : undefined}>

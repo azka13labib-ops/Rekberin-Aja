@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, ArrowLeft, Check, LockKeyhole, ShieldCheck } from "lucide-react";
@@ -19,13 +19,33 @@ function AuthPanel() {
   const searchParams = useSearchParams();
   const nextPath = searchParams.get("next") || "/dashboard";
 
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset">(
+    searchParams.get("mode") === "reset" ? "reset" : "login"
+  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const supabase = createClient();
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange((event) => {
+        if (event === "PASSWORD_RECOVERY") {
+          setMode("reset");
+          setErrorMsg(null);
+          setInfoMsg("Silakan masukkan kata sandi baru Anda.");
+        }
+      });
+      return () => subscription.unsubscribe();
+    } catch {
+      return undefined;
+    }
+  }, []);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -36,6 +56,32 @@ function AuthPanel() {
     try {
       const supabase = createClient();
 
+      if (mode === "forgot") {
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: `${window.location.origin}/auth?mode=reset`,
+        });
+        if (error) {
+          setErrorMsg(error.message);
+          return;
+        }
+        setInfoMsg(
+          "Tautan reset kata sandi telah dikirim ke email Anda (jika terdaftar)."
+        );
+        return;
+      }
+
+      if (mode === "reset") {
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) {
+          setErrorMsg(error.message);
+          return;
+        }
+        setInfoMsg("Kata sandi berhasil diperbarui. Mengarahkan ke dasbor…");
+        router.push("/dashboard");
+        router.refresh();
+        return;
+      }
+
       if (mode === "login") {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) {
@@ -45,22 +91,34 @@ function AuthPanel() {
         router.push(nextPath);
         router.refresh();
       } else {
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: { data: { full_name: fullName || email.split("@")[0] } },
+        const regRes = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email,
+            password,
+            fullName: fullName.trim() || email.split("@")[0] || "User",
+          }),
         });
-        if (error) {
-          setErrorMsg(error.message);
+        const regJson = (await regRes.json()) as {
+          ok: boolean;
+          error?: { message: string };
+        };
+        if (!regRes.ok || !regJson.ok) {
+          setErrorMsg(regJson.error?.message ?? "Gagal mendaftar akun.");
           return;
         }
-        if (data.session) {
-          router.push(nextPath);
-          router.refresh();
-        } else {
-          setInfoMsg("Registrasi berhasil! Cek email Anda untuk verifikasi atau silakan masuk.");
-          setMode("login");
+
+        const { error: signInErr } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (signInErr) {
+          setErrorMsg(signInErr.message);
+          return;
         }
+        router.push(nextPath);
+        router.refresh();
       }
     } catch {
       setErrorMsg("Terjadi kesalahan saat autentikasi.");
@@ -76,12 +134,22 @@ function AuthPanel() {
     <div className="w-full max-w-[400px]">
       <div className="animate-rise">
         <h1 className="text-[28px] font-extrabold leading-tight tracking-[-0.03em] text-foreground">
-          {mode === "login" ? "Masuk ke Rekberin" : "Buat akun Rekberin"}
+          {mode === "login"
+            ? "Masuk ke Rekberin"
+            : mode === "register"
+              ? "Buat akun Rekberin"
+              : mode === "forgot"
+                ? "Reset kata sandi"
+                : "Kata sandi baru"}
         </h1>
         <p className="mt-2 text-[14.5px] leading-relaxed text-muted-foreground">
           {mode === "login"
             ? "Masuk untuk menyimpan riwayat transaksi & rekening pencairan."
-            : "Daftar sekali untuk membuat room rekber dan menerima pencairan."}
+            : mode === "register"
+              ? "Daftar sekali untuk membuat room rekber dan menerima pencairan."
+              : mode === "forgot"
+                ? "Masukkan email terdaftar untuk menerima tautan pemulihan."
+                : "Masukkan kata sandi baru minimal 6 karakter."}
         </p>
 
         <div
@@ -139,39 +207,58 @@ function AuthPanel() {
             </div>
           )}
 
-          <div>
-            <label htmlFor="auth-email" className="text-[13px] font-medium text-foreground">
-              Alamat email
-            </label>
-            <input
-              id="auth-email"
-              type="email"
-              required
-              autoComplete="email"
-              inputMode="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder="nama@email.com"
-              className={inputClass}
-            />
-          </div>
+          {mode !== "reset" && (
+            <div>
+              <label htmlFor="auth-email" className="text-[13px] font-medium text-foreground">
+                Alamat email
+              </label>
+              <input
+                id="auth-email"
+                type="email"
+                required
+                autoComplete="email"
+                inputMode="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="nama@email.com"
+                className={inputClass}
+              />
+            </div>
+          )}
 
-          <div>
-            <label htmlFor="auth-password" className="text-[13px] font-medium text-foreground">
-              Kata sandi
-            </label>
-            <input
-              id="auth-password"
-              type="password"
-              required
-              minLength={6}
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder="Minimal 6 karakter"
-              className={inputClass}
-            />
-          </div>
+          {mode !== "forgot" && (
+            <div>
+              <div className="flex items-center justify-between">
+                <label htmlFor="auth-password" className="text-[13px] font-medium text-foreground">
+                  {mode === "reset" ? "Kata sandi baru" : "Kata sandi"}
+                </label>
+                {mode === "login" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("forgot");
+                      setErrorMsg(null);
+                      setInfoMsg(null);
+                    }}
+                    className="text-[12px] font-medium text-primary-strong underline-offset-4 hover:underline"
+                  >
+                    Lupa kata sandi?
+                  </button>
+                )}
+              </div>
+              <input
+                id="auth-password"
+                type="password"
+                required
+                minLength={6}
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Minimal 6 karakter"
+                className={inputClass}
+              />
+            </div>
+          )}
 
           {infoMsg && (
             <p
@@ -196,12 +283,20 @@ function AuthPanel() {
             disabled={loading}
             className="inline-flex h-12 w-full items-center justify-center rounded-xl bg-primary text-[14.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px disabled:pointer-events-none disabled:bg-surface-strong disabled:text-subtle-foreground"
           >
-            {loading ? "Memproses…" : mode === "login" ? "Masuk" : "Daftar & Masuk"}
+            {loading
+              ? "Memproses…"
+              : mode === "login"
+                ? "Masuk"
+                : mode === "register"
+                  ? "Daftar & Masuk"
+                  : mode === "forgot"
+                    ? "Kirim tautan reset"
+                    : "Simpan kata sandi baru"}
           </button>
         </form>
 
         <p className="mt-4 text-center text-[12px] leading-relaxed text-muted-foreground">
-          {mode === "login" ? "Belum punya akun? " : "Sudah punya akun? "}
+          {mode === "login" ? "Belum punya akun? " : "Sudah ingat akun? "}
           <button
             type="button"
             onClick={() => {

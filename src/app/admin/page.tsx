@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, ArrowUpRight, RefreshCw, ShieldAlert, Wallet } from "lucide-react";
+import { AlertCircle, ArrowUpRight, Ban, RefreshCw, ShieldAlert, Trash2, Users, Wallet } from "lucide-react";
 import { AppHeader } from "@/components/app-header";
 import { formatDateTimeLabel, formatRupiah } from "@/lib/format";
 import type { BlacklistIdentifierType } from "@/types/escrow";
@@ -25,6 +25,8 @@ interface FailedPayoutItem {
   id: string;
   tx_code: string;
   title: string;
+  status: string;
+  buyer_total: number;
   seller_net: number;
   payout_error: string | null;
 }
@@ -36,13 +38,36 @@ interface ReconciliationMetrics {
   unbalancedTransactions: number;
 }
 
+interface BlacklistItem {
+  id: string;
+  identifier_type: BlacklistIdentifierType;
+  identifier_value: string;
+  reason: string;
+  created_at: string;
+}
+
+interface AdminUserItem {
+  id: string;
+  email: string;
+  full_name: string | null;
+  role: string;
+  is_banned: boolean;
+  created_at: string;
+}
+
 export default function AdminPage() {
   const [disputes, setDisputes] = useState<OpenDisputeItem[]>([]);
   const [failedPayouts, setFailedPayouts] = useState<FailedPayoutItem[]>([]);
+  const [blacklist, setBlacklist] = useState<BlacklistItem[]>([]);
+  const [usersList, setUsersList] = useState<AdminUserItem[]>([]);
   const [recon, setRecon] = useState<ReconciliationMetrics | null>(null);
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [newBlType, setNewBlType] = useState<BlacklistIdentifierType>("BANK_ACCOUNT");
+  const [newBlValue, setNewBlValue] = useState("");
+  const [newBlReason, setNewBlReason] = useState("");
 
   const [notesMap, setNotesMap] = useState<Record<string, string>>({});
   const [blEnabledMap, setBlEnabledMap] = useState<Record<string, boolean>>({});
@@ -64,6 +89,8 @@ export default function AdminPage() {
         data?: {
           openDisputes: OpenDisputeItem[];
           failedPayouts: FailedPayoutItem[];
+          blacklistedAccounts?: BlacklistItem[];
+          users?: AdminUserItem[];
           reconciliation: ReconciliationMetrics;
         };
         error?: { message: string };
@@ -74,6 +101,8 @@ export default function AdminPage() {
       }
       setDisputes(json.data.openDisputes);
       setFailedPayouts(json.data.failedPayouts);
+      setBlacklist(json.data.blacklistedAccounts ?? []);
+      setUsersList(json.data.users ?? []);
       setRecon(json.data.reconciliation);
     } catch {
       setErrorMsg("Kesalahan jaringan saat memuat Admin Center");
@@ -131,6 +160,69 @@ export default function AdminPage() {
       const json = (await res.json()) as { ok: boolean; error?: { message: string } };
       if (!res.ok || !json.ok) {
         setErrorMsg(json.error?.message ?? "Retry disbursement gagal");
+        return;
+      }
+      await loadOverview();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleAddBlacklist(event: React.FormEvent) {
+    event.preventDefault();
+    setBusyId("add-bl");
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/admin/blacklist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          identifierType: newBlType,
+          identifierValue: newBlValue,
+          reason: newBlReason,
+        }),
+      });
+      const json = (await res.json()) as { ok: boolean; error?: { message: string } };
+      if (!res.ok || !json.ok) {
+        setErrorMsg(json.error?.message ?? "Gagal menambah blacklist");
+        return;
+      }
+      setNewBlValue("");
+      setNewBlReason("");
+      await loadOverview();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleDeleteBlacklist(id: string) {
+    setBusyId(id);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`/api/admin/blacklist?id=${id}`, { method: "DELETE" });
+      const json = (await res.json()) as { ok: boolean; error?: { message: string } };
+      if (!res.ok || !json.ok) {
+        setErrorMsg(json.error?.message ?? "Gagal menghapus blacklist");
+        return;
+      }
+      await loadOverview();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleToggleUserBan(userId: string, nextBanned: boolean) {
+    setBusyId(userId);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/admin/users", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, isBanned: nextBanned }),
+      });
+      const json = (await res.json()) as { ok: boolean; error?: { message: string } };
+      if (!res.ok || !json.ok) {
+        setErrorMsg(json.error?.message ?? "Gagal mengubah status user");
         return;
       }
       await loadOverview();
@@ -399,7 +491,10 @@ export default function AdminPage() {
                     >
                       <div className="min-w-0">
                         <p className="font-mono text-[13px] font-semibold tabular-nums text-foreground">
-                          {item.tx_code} · {formatRupiah(Number(item.seller_net))}
+                          {item.tx_code} ·{" "}
+                          {item.status === "REFUNDED"
+                            ? `REFUND ${formatRupiah(Number(item.buyer_total))}`
+                            : `PAYOUT ${formatRupiah(Number(item.seller_net))}`}
                         </p>
                         <p className="mt-0.5 truncate text-[12.5px] text-danger-strong">
                           {item.payout_error ?? "Disbursement gagal"}
@@ -417,6 +512,137 @@ export default function AdminPage() {
                   ))}
                 </ul>
               )}
+            </section>
+
+            {/* Manajemen Blacklist */}
+            <section className="mt-6 rounded-2xl border border-border bg-card">
+              <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
+                <div className="flex items-center gap-2">
+                  <Ban className="size-4 text-danger" aria-hidden />
+                  <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+                    Daftar Blacklist Permanen
+                  </h2>
+                </div>
+                <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-subtle-foreground">
+                  {blacklist.length} entri
+                </span>
+              </div>
+
+              <form onSubmit={handleAddBlacklist} className="grid gap-2 border-b border-border p-4 sm:grid-cols-12 sm:p-5">
+                <select
+                  aria-label="Jenis pengenal"
+                  value={newBlType}
+                  onChange={(e) => setNewBlType(e.target.value as BlacklistIdentifierType)}
+                  className={`font-mono sm:col-span-3 ${inputClass}`}
+                >
+                  <option value="BANK_ACCOUNT">BANK_ACCOUNT</option>
+                  <option value="EMAIL">EMAIL</option>
+                  <option value="PHONE">PHONE</option>
+                </select>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={newBlValue}
+                  onChange={(e) => setNewBlValue(e.target.value)}
+                  placeholder="No. rekening / email / HP"
+                  className={`font-mono sm:col-span-3 ${inputClass}`}
+                />
+                <input
+                  type="text"
+                  required
+                  minLength={5}
+                  value={newBlReason}
+                  onChange={(e) => setNewBlReason(e.target.value)}
+                  placeholder="Alasan pemblokiran"
+                  className={`sm:col-span-4 ${inputClass}`}
+                />
+                <button
+                  type="submit"
+                  disabled={busyId === "add-bl"}
+                  className="inline-flex h-10 items-center justify-center rounded-xl bg-danger px-4 text-[12.5px] font-semibold text-white hover:bg-danger-strong disabled:opacity-50 sm:col-span-2"
+                >
+                  Blokir
+                </button>
+              </form>
+
+              {blacklist.length === 0 ? (
+                <p className="px-5 py-8 text-center text-[13px] text-muted-foreground">
+                  Belum ada pengenal yang diblokir.
+                </p>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {blacklist.map((item) => (
+                    <li key={item.id} className="flex items-center justify-between gap-3 px-5 py-3.5">
+                      <div className="min-w-0">
+                        <p className="font-mono text-[12.5px] font-semibold text-foreground">
+                          [{item.identifier_type}] {item.identifier_value}
+                        </p>
+                        <p className="mt-0.5 truncate text-[12px] text-muted-foreground">{item.reason}</p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => handleDeleteBlacklist(item.id)}
+                        aria-label={`Hapus blacklist ${item.identifier_value}`}
+                        className="grid size-9 shrink-0 place-items-center rounded-lg border border-border text-muted-foreground hover:border-danger/40 hover:bg-danger-soft hover:text-danger-strong disabled:opacity-50"
+                      >
+                        <Trash2 className="size-4" aria-hidden />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {/* Manajemen User (Ban / Unban) */}
+            <section className="mt-6 rounded-2xl border border-border bg-card">
+              <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
+                <div className="flex items-center gap-2">
+                  <Users className="size-4 text-primary" aria-hidden />
+                  <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+                    Daftar Pengguna
+                  </h2>
+                </div>
+                <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-subtle-foreground">
+                  {usersList.length} akun
+                </span>
+              </div>
+
+              <ul className="divide-y divide-border">
+                {usersList.map((u) => (
+                  <li key={u.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                    <div className="min-w-0">
+                      <p className="truncate font-mono text-[12.5px] font-semibold text-foreground">
+                        {u.email}{" "}
+                        <span className="ml-1 rounded bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {u.role}
+                        </span>
+                        {u.is_banned && (
+                          <span className="ml-1 rounded bg-danger-soft px-1.5 py-0.5 text-[10px] font-semibold text-danger-strong">
+                            BANNED
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-muted-foreground">{u.full_name ?? "—"}</p>
+                    </div>
+                    {u.role !== "ADMIN" && (
+                      <button
+                        type="button"
+                        disabled={busyId === u.id}
+                        onClick={() => handleToggleUserBan(u.id, !u.is_banned)}
+                        className={`inline-flex h-9 items-center rounded-lg border px-3 text-[12px] font-semibold transition-colors disabled:opacity-50 ${
+                          u.is_banned
+                            ? "border-border-strong bg-card text-foreground hover:bg-surface"
+                            : "border-danger/30 bg-danger-soft text-danger-strong hover:bg-danger/20"
+                        }`}
+                      >
+                        {u.is_banned ? "Unban Akun" : "Ban Akun"}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </section>
           </>
         )}

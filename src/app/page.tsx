@@ -24,7 +24,7 @@ const STEPS = [
   },
   {
     title: "Done & cair",
-    body: "Pembeli cek checklist serah terima, tahan tombol Done, dana cair otomatis.",
+    body: "Pembeli centang checklist serah terima lalu klik Done, dana cair otomatis.",
   },
 ];
 

@@ -1,7 +1,39 @@
+"use client";
+
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { LogOut } from "lucide-react";
 import { Brand, SandboxBadge } from "@/components/brand";
+import { NotificationBell } from "@/components/notification-bell";
+import { createClient } from "@/lib/supabase/client";
 
 export function SiteHeader() {
+  const router = useRouter();
+  const [user, setUser] = useState<{ id: string; email: string; role: string } | null>(null);
+
+  useEffect(() => {
+    fetch("/api/me")
+      .then((res) => res.json())
+      .then((json: { ok: boolean; data?: { authenticated: boolean; user?: { id: string; email: string; role: string } | null } }) => {
+        if (json.ok && json.data?.authenticated && json.data.user) {
+          setUser(json.data.user);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  async function handleLogout() {
+    try {
+      const supabase = createClient();
+      await supabase.auth.signOut();
+    } catch {
+      // ignore
+    }
+    setUser(null);
+    router.refresh();
+  }
+
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/85">
       <div className="mx-auto flex h-16 w-full max-w-6xl items-center gap-3 px-5 sm:px-8">
@@ -18,16 +50,41 @@ export function SiteHeader() {
               Tarif
             </a>
             <Link href="/dashboard" className="transition-colors hover:text-foreground">
-              Riwayat
+              Dasbor
             </Link>
+            {user?.role === "ADMIN" && (
+              <Link href="/admin" className="transition-colors hover:text-foreground">
+                Admin
+              </Link>
+            )}
           </nav>
           <SandboxBadge />
-          <Link
-            href="/auth"
-            className="inline-flex h-9 items-center rounded-lg border border-border-strong bg-card px-3.5 text-sm font-semibold text-foreground transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          >
-            Masuk
-          </Link>
+          {user ? (
+            <div className="flex items-center gap-2">
+              <NotificationBell userId={user.id} />
+              <Link
+                href="/dashboard"
+                className="inline-flex h-9 items-center rounded-lg bg-primary px-3.5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-strong md:hidden"
+              >
+                Dasbor
+              </Link>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border-strong bg-card px-3 text-sm font-semibold text-foreground transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <LogOut className="size-3.5" aria-hidden />
+                Keluar
+              </button>
+            </div>
+          ) : (
+            <Link
+              href="/auth"
+              className="inline-flex h-9 items-center rounded-lg border border-border-strong bg-card px-3.5 text-sm font-semibold text-foreground transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            >
+              Masuk
+            </Link>
+          )}
         </div>
       </div>
     </header>

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { QRCodeSVG } from "qrcode.react";
 import {
   AlertCircle,
@@ -72,6 +73,9 @@ function Segmented<T extends string>({
 }
 
 export function RoomBuilder() {
+  const router = useRouter();
+  const [builderMode, setBuilderMode] = useState<"CREATE" | "JOIN">("CREATE");
+  const [joinCodeInput, setJoinCodeInput] = useState("");
   const [nominalText, setNominalText] = useState("250.000");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -198,6 +202,21 @@ export function RoomBuilder() {
     setErrorMsg(null);
   }
 
+  function handleJoinSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setErrorMsg(null);
+    const cleaned = joinCodeInput
+      .trim()
+      .replace(/^.*\/tx\//i, "")
+      .replace(/[^a-zA-Z0-9-]/g, "")
+      .toUpperCase();
+    if (!cleaned || cleaned.length < 4) {
+      setErrorMsg("Masukkan kode room yang valid (contoh: RF-8X92KP).");
+      return;
+    }
+    router.push(`/tx/${cleaned}`);
+  }
+
   if (createdCode) {
     return (
       <div
@@ -310,6 +329,77 @@ export function RoomBuilder() {
     );
   }
 
+  if (builderMode === "JOIN") {
+    return (
+      <form
+        id="builder"
+        aria-label="Gabung room rekber"
+        onSubmit={handleJoinSubmit}
+        noValidate
+        className="scroll-mt-24 rounded-3xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(11,19,38,0.04),0_24px_48px_-32px_rgba(11,19,38,0.22)] sm:p-7"
+      >
+        <Segmented
+          label="Mode beranda"
+          options={[
+            { value: "CREATE", label: "Buat Room (Penjual)" },
+            { value: "JOIN", label: "Gabung Room (Pembeli)" },
+          ]}
+          value={builderMode}
+          onChange={(val) => {
+            setBuilderMode(val);
+            setErrorMsg(null);
+          }}
+        />
+
+        <div className="mt-5">
+          <h2 className="text-[16px] font-semibold tracking-tight text-foreground">
+            Masuk ke room penjual
+          </h2>
+          <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+            Tempel link room atau ketik kode transaksi yang dikirim penjual untuk mengecek rincian escrow.
+          </p>
+        </div>
+
+        <div className="mt-5">
+          <label htmlFor="join-code" className="text-[13px] font-medium text-foreground">
+            Kode room / link transaksi
+          </label>
+          <input
+            id="join-code"
+            type="text"
+            value={joinCodeInput}
+            onChange={(event) => setJoinCodeInput(event.target.value)}
+            placeholder="RF-8X92KP atau https://.../tx/RF-8X92KP"
+            className="mt-2 h-12 w-full rounded-xl border border-border bg-card px-4 font-mono text-[14px] text-foreground outline-none transition-colors placeholder:text-subtle-foreground focus:border-primary focus:ring-4 focus:ring-primary/10"
+          />
+        </div>
+
+        {errorMsg && (
+          <div
+            className="mt-3 flex items-start gap-2 rounded-xl border border-danger/25 bg-danger-soft px-3.5 py-2.5 text-[12.5px] text-danger-strong"
+            role="alert"
+          >
+            <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        <button
+          type="submit"
+          className="group mt-5 inline-flex h-13 w-full items-center justify-center gap-2 rounded-xl bg-primary px-5 text-[15px] font-semibold text-primary-foreground transition-colors hover:bg-primary-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:translate-y-px"
+        >
+          Buka Deal Room
+          <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden />
+        </button>
+
+        <p className="mt-3 flex items-center justify-center gap-1.5 text-center text-[12px] text-muted-foreground">
+          <ShieldCheck className="size-3.5 shrink-0 text-success" aria-hidden />
+          Pastikan nominal &amp; barang sesuai sebelum membayar.
+        </p>
+      </form>
+    );
+  }
+
   return (
     <form
       id="builder"
@@ -318,6 +408,21 @@ export function RoomBuilder() {
       noValidate
       className="scroll-mt-24 rounded-3xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(11,19,38,0.04),0_24px_48px_-32px_rgba(11,19,38,0.22)] sm:p-7"
     >
+      <div className="mb-5">
+        <Segmented
+          label="Mode beranda"
+          options={[
+            { value: "CREATE", label: "Buat Room (Penjual)" },
+            { value: "JOIN", label: "Gabung Room (Pembeli)" },
+          ]}
+          value={builderMode}
+          onChange={(val) => {
+            setBuilderMode(val);
+            setErrorMsg(null);
+          }}
+        />
+      </div>
+
       <div className="flex items-center justify-between gap-3">
         <h2 className="font-mono text-[10.5px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
           Buat room baru

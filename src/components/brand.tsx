@@ -1,21 +1,42 @@
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
+export function BrandMark({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 42 32"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      className={cn("h-7 w-auto shrink-0", className)}
+    >
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M2 2H20V16.5H14.5L21 30H14.8L9 17.5V30H2V2ZM8 7.5V12.5H14.2V7.5H8Z"
+        fill="#0B46C8"
+      />
+      <path
+        d="M38 2H30.5L19.5 16L30.5 30H38L27 16L38 2Z"
+        fill="#0B46C8"
+      />
+    </svg>
+  );
+}
+
 export function Brand({ className, markOnly = false }: { className?: string; markOnly?: boolean }) {
   return (
     <Link
       href="/"
       aria-label="Rekberin — kembali ke beranda"
       className={cn(
-        "inline-flex items-center gap-2.5 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary",
+        "inline-flex items-center gap-2 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary",
         className
       )}
     >
-      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary font-mono text-[11px] font-bold tracking-tight text-primary-foreground">
-        RK
-      </span>
+      <BrandMark className="h-6" />
       {!markOnly && (
-        <span className="text-[17px] font-bold leading-none tracking-[-0.02em] text-foreground">
+        <span className="text-[19px] font-extrabold leading-none tracking-[-0.03em] text-[#0B46C8]">
           Rekberin
         </span>
       )}

@@ -4,14 +4,16 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Plus } from "lucide-react";
 import { AppHeader } from "@/components/app-header";
-import { StatusBadge } from "@/components/status-badge";
+import { StatusBadge, StatusPill } from "@/components/status-badge";
 import { formatDateTimeLabel, formatRupiah } from "@/lib/format";
 import type { EscrowTransaction } from "@/types/escrow";
 
-const ACTIVE_STATUSES: EscrowTransaction["status"][] = ["FUNDED", "DELIVERED", "DISPUTED"];
+const ACTIVE_STATUSES: EscrowTransaction["status"][] = ["PENDING_PAYMENT", "FUNDED", "DELIVERED", "DISPUTED"];
+type FilterTab = "ALL" | "ACTIVE" | "COMPLETED" | "DISPUTED";
 
 export default function DashboardPage() {
   const [transactions, setTransactions] = useState<EscrowTransaction[]>([]);
+  const [filter, setFilter] = useState<FilterTab>("ALL");
   const [loading, setLoading] = useState(true);
   const [unauthorized, setUnauthorized] = useState(false);
 
@@ -30,7 +32,8 @@ export default function DashboardPage() {
   }, []);
 
   const summary = useMemo(() => {
-    const active = transactions.filter((tx) => ACTIVE_STATUSES.includes(tx.status));
+    const heldStatuses: EscrowTransaction["status"][] = ["FUNDED", "DELIVERED", "DISPUTED"];
+    const active = transactions.filter((tx) => heldStatuses.includes(tx.status));
     return {
       total: transactions.length,
       held: active.reduce((sum, tx) => sum + Number(tx.buyer_total), 0),
@@ -38,6 +41,19 @@ export default function DashboardPage() {
       completed: transactions.filter((tx) => tx.status === "COMPLETED").length,
     };
   }, [transactions]);
+
+  const filteredTransactions = useMemo(() => {
+    if (filter === "ACTIVE") {
+      return transactions.filter((tx) => ACTIVE_STATUSES.includes(tx.status));
+    }
+    if (filter === "COMPLETED") {
+      return transactions.filter((tx) => tx.status === "COMPLETED" || tx.status === "REFUNDED");
+    }
+    if (filter === "DISPUTED") {
+      return transactions.filter((tx) => tx.status === "DISPUTED");
+    }
+    return transactions;
+  }, [transactions, filter]);
 
   return (
     <>
@@ -92,7 +108,38 @@ export default function DashboardPage() {
           </dl>
         )}
 
-        <section className="mt-6 overflow-hidden rounded-2xl border border-border bg-card">
+        {!loading && !unauthorized && transactions.length > 0 && (
+          <div className="mt-6 flex flex-wrap gap-1.5" role="tablist" aria-label="Filter status transaksi">
+            {(
+              [
+                { id: "ALL", label: "Semua" },
+                { id: "ACTIVE", label: "Berjalan" },
+                { id: "COMPLETED", label: "Selesai / Refund" },
+                { id: "DISPUTED", label: "Sengketa" },
+              ] as const
+            ).map((tab) => {
+              const active = filter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setFilter(tab.id)}
+                  className={`h-9 rounded-full border px-3.5 text-[12.5px] font-medium transition-colors ${
+                    active
+                      ? "border-primary/30 bg-primary-soft text-primary-strong"
+                      : "border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <section className="mt-4 overflow-hidden rounded-2xl border border-border bg-card">
           {loading ? (
             <div className="space-y-2 p-4">
               <div className="h-16 animate-pulse rounded-xl bg-surface" />
@@ -112,22 +159,28 @@ export default function DashboardPage() {
                 Masuk
               </Link>
             </div>
-          ) : transactions.length === 0 ? (
+          ) : filteredTransactions.length === 0 ? (
             <div className="flex flex-col items-center gap-3 px-6 py-14 text-center">
-              <p className="text-[14px] font-semibold text-foreground">Belum ada transaksi escrow</p>
-              <p className="max-w-sm text-[13px] leading-relaxed text-muted-foreground">
-                Buat room pertama, lalu bagikan link-nya ke pembeli.
+              <p className="text-[14px] font-semibold text-foreground">
+                {transactions.length === 0 ? "Belum ada transaksi escrow" : "Tidak ada transaksi pada filter ini"}
               </p>
-              <Link
-                href="/"
-                className="mt-1 inline-flex h-10 items-center rounded-xl border border-border-strong bg-card px-4 text-[13.5px] font-semibold text-foreground transition-colors hover:bg-surface"
-              >
-                Buat Room Pertama
-              </Link>
+              <p className="max-w-sm text-[13px] leading-relaxed text-muted-foreground">
+                {transactions.length === 0
+                  ? "Buat room pertama, lalu bagikan link-nya ke pembeli."
+                  : "Coba pilih tab filter lain untuk melihat seluruh riwayat."}
+              </p>
+              {transactions.length === 0 && (
+                <Link
+                  href="/"
+                  className="mt-1 inline-flex h-10 items-center rounded-xl border border-border-strong bg-card px-4 text-[13.5px] font-semibold text-foreground transition-colors hover:bg-surface"
+                >
+                  Buat Room Pertama
+                </Link>
+              )}
             </div>
           ) : (
             <ul className="divide-y divide-border">
-              {transactions.map((tx) => (
+              {filteredTransactions.map((tx) => (
                 <li key={tx.id}>
                   <Link
                     href={`/tx/${tx.tx_code}`}
@@ -137,7 +190,14 @@ export default function DashboardPage() {
                       {tx.tx_code}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[14px] font-medium text-foreground">{tx.title}</span>
+                      <span className="flex items-center gap-2">
+                        <span className="truncate text-[14px] font-medium text-foreground">{tx.title}</span>
+                        {tx.viewer_role && (
+                          <StatusPill tone={tx.viewer_role === "SELLER" ? "primary" : "neutral"} dot={false}>
+                            {tx.viewer_role === "SELLER" ? "Penjual" : "Pembeli"}
+                          </StatusPill>
+                        )}
+                      </span>
                       <span className="mt-0.5 block text-[12px] text-muted-foreground">
                         {formatDateTimeLabel(tx.created_at)}
                       </span>
