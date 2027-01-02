@@ -19,6 +19,8 @@ export async function GET() {
     { data: activeTxs },
     { data: escrowAccount },
     { data: ledgerEntries },
+    { data: blacklistedAccounts },
+    { data: users },
   ] = await Promise.all([
     admin
       .from("disputes")
@@ -27,10 +29,10 @@ export async function GET() {
       .order("created_at", { ascending: true }),
     admin
       .from("transactions")
-      .select("id, tx_code, title, seller_net, payout_status, payout_error, completed_at")
-      .eq("status", "COMPLETED")
+      .select("id, tx_code, title, status, buyer_total, seller_net, payout_status, payout_error, completed_at, refunded_at")
+      .in("status", ["COMPLETED", "REFUNDED"])
       .eq("payout_status", "FAILED")
-      .order("completed_at", { ascending: false }),
+      .order("updated_at", { ascending: false }),
     admin
       .from("transactions")
       .select("buyer_total")
@@ -43,6 +45,16 @@ export async function GET() {
     admin
       .from("ledger_entries")
       .select("transaction_id, ledger_account_id, direction, amount"),
+    admin
+      .from("blacklisted_accounts")
+      .select("id, identifier_type, identifier_value, reason, created_at")
+      .order("created_at", { ascending: false })
+      .limit(50),
+    admin
+      .from("users")
+      .select("id, email, full_name, role, is_banned, created_at")
+      .order("created_at", { ascending: false })
+      .limit(50),
   ]);
 
   const expectedEscrow = (activeTxs ?? []).reduce(
@@ -77,6 +89,8 @@ export async function GET() {
   return ok({
     openDisputes: openDisputes ?? [],
     failedPayouts: failedPayouts ?? [],
+    blacklistedAccounts: blacklistedAccounts ?? [],
+    users: users ?? [],
     reconciliation: {
       expectedEscrow,
       ledgerEscrow,

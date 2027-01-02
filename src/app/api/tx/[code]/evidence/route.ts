@@ -21,6 +21,9 @@ export async function POST(
   if (!auth) {
     return err("UNAUTHORIZED", "Silakan login terlebih dahulu", 401);
   }
+  if (auth.isBanned) {
+    return err("FORBIDDEN", "Akun Anda diblokir oleh sistem", 403);
+  }
 
   const rl = await checkRateLimit(`tx:upload:${auth.userId}`, 10, 60);
   if (!rl.success) {
@@ -89,11 +92,13 @@ export async function POST(
 
   const { data: signedData } = await admin.storage
     .from("evidence")
-    .createSignedUrl(storagePath, 60 * 60 * 24 * 7);
+    .createSignedUrl(storagePath, 3600);
 
+  // Simpan storage://evidence/<path> secara permanen di DB agar tidak pernah expired!
   return ok(
     {
-      attachmentUrl: signedData?.signedUrl ?? storagePath,
+      attachmentUrl: `storage://evidence/${storagePath}`,
+      previewUrl: signedData?.signedUrl ?? null,
       attachmentName: file.name,
       storagePath,
     },

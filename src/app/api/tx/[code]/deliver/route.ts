@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok } from "@/lib/api-response";
+import { notifyUsers } from "@/lib/notifications";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 export async function POST(
@@ -11,6 +12,9 @@ export async function POST(
   const auth = await getAuthenticatedUser();
   if (!auth) {
     return err("UNAUTHORIZED", "Silakan login terlebih dahulu", 401);
+  }
+  if (auth.isBanned) {
+    return err("FORBIDDEN", "Akun Anda diblokir oleh sistem", 403);
   }
 
   const rl = await checkRateLimit(`tx:deliver:${auth.userId}`, 10, 60);
@@ -49,7 +53,8 @@ export async function POST(
   }
 
   const now = new Date();
-  const autoReleaseHours = 24;
+  const isHoldMode = tx.payout_mode === "HOLD_GARANSI" && Number(tx.hold_hours) > 0;
+  const autoReleaseHours = isHoldMode ? Number(tx.hold_hours) : 24;
   const autoReleaseAt = new Date(
     now.getTime() + autoReleaseHours * 60 * 60 * 1000
   ).toISOString();
@@ -75,12 +80,27 @@ export async function POST(
     );
   }
 
+  const timerLabel = isHoldMode
+    ? `Mode Hold Garansi ${autoReleaseHours} jam aktif (dana terkunci sampai masa garansi berakhir)`
+    : `Timer Auto-Release ${autoReleaseHours} jam aktif`;
+
   await admin.from("transaction_messages").insert({
     transaction_id: tx.id,
     sender_id: null,
-    message: `Penjual menandai akun/jasa telah diserahkan. Timer Auto-Release ${autoReleaseHours} jam aktif hingga ${new Date(autoReleaseAt).toLocaleString("id-ID")}.`,
+    message: `Penjual menandai akun/jasa telah diserahkan. ${timerLabel} hingga ${new Date(autoReleaseAt).toLocaleString("id-ID")}.`,
     is_system_log: true,
   });
+
+  if (tx.buyer_id) {
+    await notifyUsers([
+      {
+        userId: tx.buyer_id as string,
+        txCode,
+        title: "Penjual menandai pesanan dikirim",
+        body: `Pesanan "${tx.title}" telah ditandai dikirim oleh penjual. Silakan cek dan amankan akun sebelum batas waktu berakhir.`,
+      },
+    ]);
+  }
 
   return ok({ transaction: updated });
 }

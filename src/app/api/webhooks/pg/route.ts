@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok, zodErr } from "@/lib/api-response";
+import { notifyUsers } from "@/lib/notifications";
 import { verifyMidtransSignature } from "@/lib/payment-gateway";
 
 const MidtransWebhookSchema = z.object({
@@ -67,7 +68,48 @@ export async function POST(request: NextRequest) {
     if (error.message.includes("AMOUNT_MISMATCH")) {
       return err("VALIDATION_ERROR", "Nominal pembayaran tidak sesuai", 400);
     }
+    if (error.message.includes("BUYER_NOT_JOINED")) {
+      return err("INVALID_STATE", "Pembeli belum bergabung ke room transaksi", 409);
+    }
+    if (error.message.includes("TX_EXPIRED")) {
+      return err("INVALID_STATE", "Transaksi sudah kedaluwarsa dan dibatalkan", 409);
+    }
     return err("INTERNAL_ERROR", "Gagal memproses webhook pembayaran", 500);
+  }
+
+  const rpcResult = data as {
+    idempotent?: boolean;
+    tx_code?: string;
+    transaction_id?: string;
+  } | null;
+
+  if (rpcResult && !rpcResult.idempotent && rpcResult.transaction_id) {
+    const { data: txRow } = await admin
+      .from("transactions")
+      .select("tx_code, title, seller_id, buyer_id, buyer_total")
+      .eq("id", rpcResult.transaction_id)
+      .single();
+
+    if (txRow) {
+      const code = txRow.tx_code as string;
+      const targets = [
+        {
+          userId: txRow.seller_id as string,
+          txCode: code,
+          title: "Dana sudah diamankan di Escrow",
+          body: `Pembayaran Rp${Number(txRow.buyer_total).toLocaleString("id-ID")} untuk "${txRow.title}" terverifikasi. Silakan kirim pesanan dan tandai Dikirim.`,
+        },
+      ];
+      if (txRow.buyer_id) {
+        targets.push({
+          userId: txRow.buyer_id as string,
+          txCode: code,
+          title: "Pembayaran terverifikasi",
+          body: `Pembayaran Rp${Number(txRow.buyer_total).toLocaleString("id-ID")} untuk "${txRow.title}" sudah masuk Escrow.`,
+        });
+      }
+      await notifyUsers(targets);
+    }
   }
 
   return ok(data);

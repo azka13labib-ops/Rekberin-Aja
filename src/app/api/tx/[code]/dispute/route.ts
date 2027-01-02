@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok, zodErr } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { sendAdminAlert } from "@/lib/alerts";
+import { notifyUsers } from "@/lib/notifications";
 import { DisputeTxSchema } from "@/types/escrow";
 
 export async function POST(
@@ -13,6 +14,9 @@ export async function POST(
   const auth = await getAuthenticatedUser();
   if (!auth) {
     return err("UNAUTHORIZED", "Silakan login terlebih dahulu", 401);
+  }
+  if (auth.isBanned) {
+    return err("FORBIDDEN", "Akun Anda diblokir oleh sistem", 403);
   }
 
   const rl = await checkRateLimit(`tx:dispute:${auth.userId}`, 5, 60);
@@ -61,12 +65,27 @@ export async function POST(
 
   const nowIso = new Date().toISOString();
 
+  // Pastikan jika Buyer punya rekening pencairan, sudah terpasang sebagai tujuan refund
+  let buyerRefundAccountId = tx.buyer_refund_account_id as string | null;
+  if (!buyerRefundAccountId && tx.buyer_id) {
+    const { data: buyerPayout } = await admin
+      .from("payout_accounts")
+      .select("id")
+      .eq("user_id", tx.buyer_id)
+      .order("is_default", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    buyerRefundAccountId = (buyerPayout?.id as string | undefined) ?? null;
+  }
+
   // Bekukan timer auto_release_at dan ubah status menjadi DISPUTED
   const { data: updatedTx, error: updateErr } = await admin
     .from("transactions")
     .update({
       status: "DISPUTED",
       auto_release_at: null,
+      buyer_refund_account_id: buyerRefundAccountId,
       updated_at: nowIso,
     })
     .eq("id", tx.id)
@@ -107,6 +126,21 @@ export async function POST(
     message: `${openerRole} membuka komplain: ${parsed.data.reason}`,
     metadata: { txCode, disputeId: dispute?.id, itemAmount: tx.item_amount },
   });
+
+  const counterpartyId =
+    tx.seller_id === auth.userId
+      ? (tx.buyer_id as string | null)
+      : (tx.seller_id as string);
+  if (counterpartyId) {
+    await notifyUsers([
+      {
+        userId: counterpartyId,
+        txCode,
+        title: `Komplain dibuka oleh ${openerRole}`,
+        body: `Transaksi "${tx.title}" masuk mediasi Admin dan timer dibekukan. Alasan: ${parsed.data.reason}`,
+      },
+    ]);
+  }
 
   return ok({ transaction: updatedTx, dispute }, 201);
 }

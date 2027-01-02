@@ -4,6 +4,7 @@ import { getAuthenticatedUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok, zodErr } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { verifyBankAccountInquiry } from "@/lib/payment-gateway";
 import { isBlacklisted } from "@/lib/tx-code";
 import { CreatePayoutAccountSchema } from "@/types/escrow";
 
@@ -62,8 +63,20 @@ export async function POST(request: NextRequest) {
   if (bl.blocked) {
     return err(
       "BLACKLISTED",
-      "Nomor rekening ini diblokir oleh sistem keamanan RekberFlow",
+      "Nomor rekening ini diblokir oleh sistem keamanan Rekberin",
       403
+    );
+  }
+
+  const inquiry = await verifyBankAccountInquiry({
+    bankCode: parsed.data.bankCode,
+    accountNumber: parsed.data.accountNumber,
+  });
+  if (!inquiry.valid) {
+    return err(
+      "VALIDATION_ERROR",
+      inquiry.reason ?? "Format nomor rekening/e-wallet tidak valid",
+      400
     );
   }
 
@@ -99,6 +112,56 @@ export async function POST(request: NextRequest) {
 const DeleteSchema = z.object({
   id: z.string().uuid("ID rekening tidak valid"),
 });
+
+export async function PATCH(request: NextRequest) {
+  const auth = await getAuthenticatedUser();
+  if (!auth) {
+    return err("UNAUTHORIZED", "Silakan login terlebih dahulu", 401);
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return err("VALIDATION_ERROR", "Body JSON tidak valid", 400);
+  }
+
+  const parsed = DeleteSchema.safeParse(body);
+  if (!parsed.success) {
+    return zodErr(parsed.error);
+  }
+
+  const admin = createAdminClient();
+  const { data: target } = await admin
+    .from("payout_accounts")
+    .select("id")
+    .eq("id", parsed.data.id)
+    .eq("user_id", auth.userId)
+    .maybeSingle();
+
+  if (!target) {
+    return err("NOT_FOUND", "Rekening tidak ditemukan", 404);
+  }
+
+  await admin
+    .from("payout_accounts")
+    .update({ is_default: false })
+    .eq("user_id", auth.userId);
+
+  const { data: updated, error } = await admin
+    .from("payout_accounts")
+    .update({ is_default: true })
+    .eq("id", parsed.data.id)
+    .eq("user_id", auth.userId)
+    .select("*")
+    .single();
+
+  if (error || !updated) {
+    return err("INTERNAL_ERROR", "Gagal mengubah rekening utama", 500);
+  }
+
+  return ok({ account: updated });
+}
 
 export async function DELETE(request: NextRequest) {
   const auth = await getAuthenticatedUser();

@@ -4,6 +4,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok, zodErr } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { processDisbursementAndRecord } from "@/lib/payout";
+import { sendAdminAlert } from "@/lib/alerts";
+import { notifyUsers } from "@/lib/notifications";
 import { normalizeIdentifier } from "@/lib/tx-code";
 import { ResolveDisputeSchema } from "@/types/escrow";
 
@@ -69,6 +71,7 @@ export async function POST(
 
   const input = parsed.data;
   const nowIso = new Date().toISOString();
+  let payoutStatus: "SUCCEEDED" | "FAILED" = "SUCCEEDED";
 
   if (input.decision === "RESOLVED_RELEASE") {
     const payoutRef = `PAYOUT-ADMIN-${tx.tx_code}-${Date.now()}`;
@@ -93,13 +96,14 @@ export async function POST(
       })
       .eq("id", dispute.id);
 
-    await processDisbursementAndRecord({
+    const payoutRes = await processDisbursementAndRecord({
       transactionId: tx.id as string,
       txCode: tx.tx_code as string,
       payoutReferenceId: payoutRef,
       amount: Number(tx.seller_net),
       payoutAccountId: tx.seller_payout_account_id as string,
     });
+    payoutStatus = payoutRes.success ? "SUCCEEDED" : "FAILED";
   } else {
     const refundRef = `REFUND-ADMIN-${tx.tx_code}-${Date.now()}`;
     const { error: rpcErr } = await admin.rpc("refund_transaction_with_lock", {
@@ -123,10 +127,55 @@ export async function POST(
       })
       .eq("id", dispute.id);
 
-    await admin
-      .from("transactions")
-      .update({ payout_status: "SUCCEEDED", updated_at: nowIso })
-      .eq("id", tx.id);
+    // Cari rekening refund pembeli: dari buyer_refund_account_id atau rekening default buyer
+    let buyerRefundAccId = tx.buyer_refund_account_id as string | null;
+    if (!buyerRefundAccId && tx.buyer_id) {
+      const { data: buyerAcc } = await admin
+        .from("payout_accounts")
+        .select("id")
+        .eq("user_id", tx.buyer_id)
+        .order("is_default", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      buyerRefundAccId = (buyerAcc?.id as string | undefined) ?? null;
+      if (buyerRefundAccId) {
+        await admin
+          .from("transactions")
+          .update({ buyer_refund_account_id: buyerRefundAccId })
+          .eq("id", tx.id);
+      }
+    }
+
+    if (buyerRefundAccId) {
+      const refundRes = await processDisbursementAndRecord({
+        transactionId: tx.id as string,
+        txCode: tx.tx_code as string,
+        payoutReferenceId: refundRef,
+        amount: Number(tx.buyer_total),
+        payoutAccountId: buyerRefundAccId,
+      });
+      payoutStatus = refundRes.success ? "SUCCEEDED" : "FAILED";
+    } else {
+      payoutStatus = "FAILED";
+      await admin
+        .from("transactions")
+        .update({
+          payout_status: "FAILED",
+          payout_error:
+            "Pembeli belum menambahkan rekening refund di Pengaturan Rekening. Minta pembeli menambahkan rekening lalu klik Retry Disbursement.",
+          updated_at: nowIso,
+        })
+        .eq("id", tx.id);
+
+      await sendAdminAlert({
+        level: "WARNING",
+        title: `Refund Menunggu Rekening Pembeli (${tx.tx_code})`,
+        message:
+          "Putusan Force Refund tercatat, namun Pembeli belum mendaftarkan rekening pencairan.",
+        metadata: { txCode: tx.tx_code, buyerId: tx.buyer_id },
+      });
+    }
   }
 
   // Opsional: masukkan ke blacklisted_accounts
@@ -143,9 +192,32 @@ export async function POST(
     );
   }
 
+  const decisionLabel =
+    input.decision === "RESOLVED_RELEASE"
+      ? "Dana diteruskan ke Penjual"
+      : "Dana dikembalikan penuh ke Pembeli";
+  const partyTargets = [
+    {
+      userId: tx.seller_id as string,
+      txCode: tx.tx_code as string,
+      title: `Putusan Sengketa: ${decisionLabel}`,
+      body: input.adminNotes,
+    },
+  ];
+  if (tx.buyer_id) {
+    partyTargets.push({
+      userId: tx.buyer_id as string,
+      txCode: tx.tx_code as string,
+      title: `Putusan Sengketa: ${decisionLabel}`,
+      body: input.adminNotes,
+    });
+  }
+  await notifyUsers(partyTargets);
+
   return ok({
     disputeId: dispute.id,
     decision: input.decision,
     tx_code: tx.tx_code,
+    payout_status: payoutStatus,
   });
 }

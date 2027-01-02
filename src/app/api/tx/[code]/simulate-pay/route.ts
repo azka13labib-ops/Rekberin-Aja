@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok } from "@/lib/api-response";
+import { notifyUsers } from "@/lib/notifications";
 import { isSandboxSimulator } from "@/lib/payment-gateway";
 
 /**
@@ -24,6 +25,9 @@ export async function POST(
   const auth = await getAuthenticatedUser();
   if (!auth) {
     return err("UNAUTHORIZED", "Silakan login terlebih dahulu", 401);
+  }
+  if (auth.isBanned) {
+    return err("FORBIDDEN", "Akun Anda diblokir oleh sistem", 403);
   }
 
   const { code } = await context.params;
@@ -63,8 +67,29 @@ export async function POST(
   );
 
   if (rpcErr) {
+    if (rpcErr.message.includes("TX_EXPIRED")) {
+      return err("INVALID_STATE", "Room sudah melewati batas waktu 2 jam dan dibatalkan", 409);
+    }
+    if (rpcErr.message.includes("BUYER_NOT_JOINED")) {
+      return err("INVALID_STATE", "Pembeli belum bergabung ke room transaksi", 409);
+    }
     return err("INTERNAL_ERROR", "Gagal memproses simulasi pembayaran", 500);
   }
+
+  await notifyUsers([
+    {
+      userId: tx.seller_id as string,
+      txCode,
+      title: "Dana sudah diamankan di Escrow",
+      body: `Pembeli telah membayar Rp${Number(tx.buyer_total).toLocaleString("id-ID")} untuk "${tx.title}". Silakan serahkan akun/jasa lalu klik Tandai Dikirim.`,
+    },
+    {
+      userId: tx.buyer_id as string,
+      txCode,
+      title: "Pembayaran terverifikasi",
+      body: `Pembayaran Rp${Number(tx.buyer_total).toLocaleString("id-ID")} untuk "${tx.title}" sudah masuk Escrow. Menunggu penjual menyerahkan pesanan.`,
+    },
+  ]);
 
   return ok(rpcRes);
 }

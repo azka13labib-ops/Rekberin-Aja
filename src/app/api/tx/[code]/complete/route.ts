@@ -3,6 +3,7 @@ import { getAuthenticatedUser } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok, zodErr } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { notifyUsers } from "@/lib/notifications";
 import { processDisbursementAndRecord } from "@/lib/payout";
 import { CompleteTxSchema } from "@/types/escrow";
 
@@ -13,6 +14,9 @@ export async function POST(
   const auth = await getAuthenticatedUser();
   if (!auth) {
     return err("UNAUTHORIZED", "Silakan login terlebih dahulu", 401);
+  }
+  if (auth.isBanned) {
+    return err("FORBIDDEN", "Akun Anda diblokir oleh sistem", 403);
   }
 
   const rl = await checkRateLimit(`tx:complete:${auth.userId}`, 10, 60);
@@ -62,6 +66,20 @@ export async function POST(
     );
   }
 
+  // Enforce HOLD_GARANSI: cegah pencairan dini sebelum masa hold anti-HB selesai
+  if (
+    tx.payout_mode === "HOLD_GARANSI" &&
+    tx.auto_release_at &&
+    new Date(tx.auto_release_at as string) > new Date()
+  ) {
+    const unlockAt = new Date(tx.auto_release_at as string).toLocaleString("id-ID");
+    return err(
+      "INVALID_STATE",
+      `Mode Hold Garansi aktif hingga ${unlockAt}. Dana terkunci selama masa garansi untuk melindungi pembeli dari hackback.`,
+      409
+    );
+  }
+
   const payoutRef = `PAYOUT-${txCode}-${parsed.data.idempotencyKey.slice(0, 8)}`;
 
   const { data: rpcData, error: rpcErr } = await admin.rpc(
@@ -91,6 +109,21 @@ export async function POST(
     amount: Number(tx.seller_net),
     payoutAccountId: tx.seller_payout_account_id as string,
   });
+
+  await notifyUsers([
+    {
+      userId: tx.seller_id as string,
+      txCode,
+      title: "Transaksi selesai & dana dicairkan",
+      body: `Pembeli telah menekan Done pada "${tx.title}". Dana bersih Rp${Number(tx.seller_net).toLocaleString("id-ID")} sedang diproses ke rekening Anda.`,
+    },
+    {
+      userId: tx.buyer_id as string,
+      txCode,
+      title: "Transaksi selesai",
+      body: `Konfirmasi selesai untuk "${tx.title}" berhasil dicatat.`,
+    },
+  ]);
 
   return ok({
     ...(rpcData as Record<string, unknown>),

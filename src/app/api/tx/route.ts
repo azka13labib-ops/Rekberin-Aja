@@ -4,7 +4,6 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok, zodErr } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { calculateEscrowBreakdown } from "@/lib/fee-calculator";
-import { createSnapInvoice } from "@/lib/payment-gateway";
 import { generateTxCode, isBlacklisted } from "@/lib/tx-code";
 import { CreateTxSchema } from "@/types/escrow";
 
@@ -31,7 +30,12 @@ export async function GET() {
     return err("INTERNAL_ERROR", "Gagal mengambil daftar transaksi", 500);
   }
 
-  return ok({ transactions: data ?? [] });
+  const transactions = (data ?? []).map((tx) => ({
+    ...tx,
+    viewer_role: tx.seller_id === auth.userId ? "SELLER" : "BUYER",
+  }));
+
+  return ok({ transactions });
 }
 
 export async function POST(request: NextRequest) {
@@ -67,7 +71,6 @@ export async function POST(request: NextRequest) {
   const input = parsed.data;
   const admin = createAdminClient();
 
-  // Pastikan rekening pencairan milik seller
   const { data: payoutAcc, error: payoutErr } = await admin
     .from("payout_accounts")
     .select("id, account_number, bank_code")
@@ -83,7 +86,6 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Cek Blacklist pada email, no HP, dan nomor rekening seller
   const bl = await isBlacklisted(admin, [
     { type: "EMAIL", value: auth.email },
     { type: "PHONE", value: auth.phone },
@@ -91,28 +93,14 @@ export async function POST(request: NextRequest) {
   ]);
 
   if (bl.blocked) {
-    return err(
-      "BLACKLISTED",
-      `Transaksi ditolak: ${bl.reason}`,
-      403
-    );
+    return err("BLACKLISTED", `Transaksi ditolak: ${bl.reason}`, 403);
   }
 
   // Server-Side Authority: hitung ulang seluruh nominal
+  // Invoice PG baru dibuat saat Pembeli bergabung (POST /api/tx/[code]) memakai identitas Pembeli
   const breakdown = calculateEscrowBreakdown(input.itemAmount, input.feeBearer);
   const txCode = generateTxCode();
-  const pgOrderId = `${txCode}-${Date.now()}`;
   const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
-
-  const snap = await createSnapInvoice({
-    orderId: pgOrderId,
-    grossAmount: breakdown.buyerTotal,
-    title: input.title,
-    allowVirtualAccount: breakdown.allowVirtualAccount,
-    customerEmail: auth.email,
-    customerName: auth.fullName ?? undefined,
-    txCode,
-  });
 
   const { data: createdTx, error: insertErr } = await admin
     .from("transactions")
@@ -131,8 +119,8 @@ export async function POST(request: NextRequest) {
       hold_hours: input.holdHours,
       status: "PENDING_PAYMENT",
       payout_status: "NOT_STARTED",
-      pg_reference_id: snap.pgReferenceId,
-      pg_payment_url: snap.paymentUrl,
+      pg_reference_id: null,
+      pg_payment_url: null,
       expires_at: expiresAt,
     })
     .select("*")
@@ -162,7 +150,7 @@ export async function POST(request: NextRequest) {
       buyer_total: createdTx.buyer_total,
       seller_net: createdTx.seller_net,
       status: createdTx.status,
-      pg_payment_url: createdTx.pg_payment_url,
+      pg_payment_url: null,
       allow_virtual_account: breakdown.allowVirtualAccount,
     },
     201

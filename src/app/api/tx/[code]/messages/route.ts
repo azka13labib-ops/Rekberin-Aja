@@ -5,13 +5,15 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { err, ok, zodErr } from "@/lib/api-response";
 import { checkRateLimit } from "@/lib/rate-limit";
 
+const STORAGE_PREFIX = "storage://evidence/";
+
 const PostMessageSchema = z.object({
   message: z
     .string()
     .trim()
     .min(1, "Pesan tidak boleh kosong")
     .max(2000, "Pesan maksimal 2000 karakter"),
-  attachmentUrl: z.string().url().optional(),
+  attachmentUrl: z.string().min(1).max(500).optional(),
   attachmentName: z.string().max(150).optional(),
 });
 
@@ -22,6 +24,9 @@ export async function POST(
   const auth = await getAuthenticatedUser();
   if (!auth) {
     return err("UNAUTHORIZED", "Silakan login terlebih dahulu", 401);
+  }
+  if (auth.isBanned) {
+    return err("FORBIDDEN", "Akun Anda diblokir oleh sistem", 403);
   }
 
   const rl = await checkRateLimit(`tx:msg:${auth.userId}`, 30, 60);
@@ -43,6 +48,19 @@ export async function POST(
 
   const { code } = await context.params;
   const txCode = code.toUpperCase();
+
+  // Validasi attachmentUrl agar tidak bisa menyuntik path room lain atau skema berbahaya
+  const rawAttachment = parsed.data.attachmentUrl;
+  if (rawAttachment) {
+    const isRoomStoragePath = rawAttachment.startsWith(
+      `${STORAGE_PREFIX}${txCode}/`
+    );
+    const isHttpsUrl = rawAttachment.startsWith("https://");
+    if (!isRoomStoragePath && !isHttpsUrl) {
+      return err("VALIDATION_ERROR", "URL lampiran bukti tidak valid", 400);
+    }
+  }
+
   const admin = createAdminClient();
 
   const { data: tx, error } = await admin
@@ -78,7 +96,7 @@ export async function POST(
       transaction_id: tx.id,
       sender_id: auth.userId,
       message: parsed.data.message,
-      attachment_url: parsed.data.attachmentUrl ?? null,
+      attachment_url: rawAttachment ?? null,
       attachment_name: parsed.data.attachmentName ?? null,
       is_system_log: false,
     })
@@ -89,5 +107,15 @@ export async function POST(
     return err("INTERNAL_ERROR", "Gagal mengirim pesan", 500);
   }
 
-  return ok({ message: inserted }, 201);
+  // Kembalikan signed URL segar untuk langsung dirender di client
+  let resolvedUrl = inserted.attachment_url as string | null;
+  if (resolvedUrl && resolvedUrl.startsWith(STORAGE_PREFIX)) {
+    const storagePath = resolvedUrl.slice(STORAGE_PREFIX.length);
+    const { data: signed } = await admin.storage
+      .from("evidence")
+      .createSignedUrl(storagePath, 3600);
+    resolvedUrl = signed?.signedUrl ?? null;
+  }
+
+  return ok({ message: { ...inserted, attachment_url: resolvedUrl } }, 201);
 }

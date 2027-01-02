@@ -36,28 +36,79 @@ export async function POST(
     return err("NOT_FOUND", "Transaksi tidak ditemukan", 404);
   }
 
-  if (tx.status !== "COMPLETED" || tx.payout_status !== "FAILED") {
+  const isCompleted = tx.status === "COMPLETED";
+  const isRefunded = tx.status === "REFUNDED";
+
+  if ((!isCompleted && !isRefunded) || tx.payout_status !== "FAILED") {
     return err(
       "INVALID_STATE",
-      "Retry hanya berlaku untuk transaksi COMPLETED dengan payout_status FAILED",
+      "Retry hanya berlaku untuk transaksi COMPLETED atau REFUNDED dengan payout_status FAILED",
+      409
+    );
+  }
+
+  // Tentukan rekening tujuan & nominal berdasarkan status (Seller payout vs Buyer refund)
+  let targetAccountId: string | null = isCompleted
+    ? (tx.seller_payout_account_id as string)
+    : (tx.buyer_refund_account_id as string | null);
+
+  if (isRefunded && !targetAccountId && tx.buyer_id) {
+    const { data: buyerAcc } = await admin
+      .from("payout_accounts")
+      .select("id")
+      .eq("user_id", tx.buyer_id)
+      .order("is_default", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    targetAccountId = (buyerAcc?.id as string | undefined) ?? null;
+    if (targetAccountId) {
+      await admin
+        .from("transactions")
+        .update({ buyer_refund_account_id: targetAccountId })
+        .eq("id", tx.id);
+    }
+  }
+
+  if (!targetAccountId) {
+    return err(
+      "INVALID_STATE",
+      "Pihak penerima belum memiliki rekening pencairan yang terdaftar",
+      409
+    );
+  }
+
+  // Atomic claim guard: cegah double payout jika 2 Admin klik Retry bersamaan!
+  const { data: claimed, error: claimErr } = await admin
+    .from("transactions")
+    .update({
+      payout_status: "PROCESSING",
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", tx.id)
+    .eq("payout_status", "FAILED")
+    .select("id")
+    .maybeSingle();
+
+  if (claimErr || !claimed) {
+    return err(
+      "COMPLETE_CONFLICT",
+      "Retry pencairan sudah sedang diproses oleh permintaan lain",
       409
     );
   }
 
   const payoutRef =
-    (tx.payout_reference_id as string | null) ?? `PAYOUT-RETRY-${txCode}-${Date.now()}`;
-
-  await admin
-    .from("transactions")
-    .update({ payout_status: "PROCESSING", updated_at: new Date().toISOString() })
-    .eq("id", tx.id);
+    (tx.payout_reference_id as string | null) ??
+    `${isRefunded ? "REFUND" : "PAYOUT"}-RETRY-${txCode}-${Date.now()}`;
+  const amount = isRefunded ? Number(tx.buyer_total) : Number(tx.seller_net);
 
   const res = await processDisbursementAndRecord({
     transactionId: tx.id as string,
     txCode,
     payoutReferenceId: payoutRef,
-    amount: Number(tx.seller_net),
-    payoutAccountId: tx.seller_payout_account_id as string,
+    amount,
+    payoutAccountId: targetAccountId,
   });
 
   return ok({
