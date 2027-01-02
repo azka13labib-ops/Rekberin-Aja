@@ -178,52 +178,78 @@ export async function createSnapInvoice(
       ? ["QRIS", "OVO", "DANA", "SHOPEEPAY", "LINKAJA", "BCA", "BNI", "BRI", "MANDIRI", "PERMATA"]
       : ["QRIS", "OVO", "DANA", "SHOPEEPAY", "LINKAJA"];
 
-    const res = await fetch("https://api.xendit.co/v2/invoices", {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        Authorization: `Basic ${authHeader}`,
-      },
-      body: JSON.stringify({
-        external_id: params.orderId,
-        amount: params.grossAmount,
-        currency: "IDR",
-        description: `Rekberin ${params.txCode} — ${params.title}`.slice(0, 250),
-        payer_email: params.customerEmail || "buyer@rekberin.app",
-        invoice_duration: 7200, // 2 jam (sesuai expires_at room)
-        payment_methods: paymentMethods,
-        success_redirect_url: `${appUrl}/tx/${params.txCode}?xendit_paid=1`,
-        failure_redirect_url: `${appUrl}/tx/${params.txCode}`,
-        customer: {
-          given_names: params.customerName || "Buyer Rekberin",
-          email: params.customerEmail || "buyer@rekberin.app",
+    try {
+      const res = await fetch("https://api.xendit.co/v2/invoices", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Basic ${authHeader}`,
         },
-        items: [
-          {
-            name: params.title.slice(0, 100),
-            quantity: 1,
-            price: params.grossAmount,
+        body: JSON.stringify({
+          external_id: params.orderId,
+          amount: params.grossAmount,
+          currency: "IDR",
+          description: `Rekberin ${params.txCode} — ${params.title}`.slice(0, 250),
+          payer_email: params.customerEmail || "buyer@rekberin.app",
+          invoice_duration: 7200, // 2 jam (sesuai expires_at room)
+          payment_methods: paymentMethods,
+          success_redirect_url: `${appUrl}/tx/${params.txCode}?xendit_paid=1`,
+          failure_redirect_url: `${appUrl}/tx/${params.txCode}`,
+          customer: {
+            given_names: params.customerName || "Buyer Rekberin",
+            email: params.customerEmail || "buyer@rekberin.app",
           },
-        ],
-      }),
-    });
+          items: [
+            {
+              name: params.title.slice(0, 100),
+              quantity: 1,
+              price: params.grossAmount,
+            },
+          ],
+        }),
+      });
 
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`XENDIT_INVOICE_ERROR: ${res.status} ${errText}`);
+      if (!res.ok) {
+        const errText = await res.text();
+        if (!isProductionPg()) {
+          console.warn(
+            `[payment-gateway] Xendit Sandbox error (${res.status}), fallback ke mode simulator:`,
+            errText.slice(0, 200)
+          );
+          return {
+            pgReferenceId: params.orderId,
+            paymentUrl: `${appUrl}/tx/${params.txCode}?sim_pay=1`,
+            isSimulator: true,
+          };
+        }
+        throw new Error(`XENDIT_INVOICE_ERROR: ${res.status} ${errText}`);
+      }
+
+      const json = (await res.json()) as { invoice_url?: string };
+      if (!json.invoice_url) {
+        throw new Error("XENDIT_INVOICE_ERROR: invoice_url missing");
+      }
+
+      return {
+        pgReferenceId: params.orderId,
+        paymentUrl: json.invoice_url,
+        isSimulator: false,
+      };
+    } catch (error) {
+      if (!isProductionPg()) {
+        console.warn(
+          "[payment-gateway] Xendit Sandbox gagal dihubungi, fallback ke mode simulator:",
+          error instanceof Error ? error.message : error
+        );
+        return {
+          pgReferenceId: params.orderId,
+          paymentUrl: `${appUrl}/tx/${params.txCode}?sim_pay=1`,
+          isSimulator: true,
+        };
+      }
+      throw error;
     }
-
-    const json = (await res.json()) as { invoice_url?: string };
-    if (!json.invoice_url) {
-      throw new Error("XENDIT_INVOICE_ERROR: invoice_url missing");
-    }
-
-    return {
-      pgReferenceId: params.orderId,
-      paymentUrl: json.invoice_url,
-      isSimulator: false,
-    };
   }
 
   // Mode Simulator Lokal Otomatis jika XENDIT_SECRET_KEY dan PG_SERVER_KEY belum diisi
@@ -342,6 +368,17 @@ export async function executeDisbursement(
 
       if (!res.ok) {
         const text = await res.text();
+        if (!isProductionPg() && res.status === 403) {
+          console.warn(
+            "[payment-gateway] Xendit Sandbox Payout 403 (izin belum aktif), fallback ke simulator:",
+            text.slice(0, 200)
+          );
+          return {
+            success: true,
+            providerReferenceId: `SIM-${params.payoutReferenceId}`,
+            isSimulator: true,
+          };
+        }
         return {
           success: false,
           providerReferenceId: params.payoutReferenceId,

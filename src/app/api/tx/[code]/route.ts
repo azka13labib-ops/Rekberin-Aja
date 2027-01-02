@@ -368,15 +368,25 @@ export async function POST(
 
   // Buat Snap Invoice dengan identitas Pembeli yang sebenarnya
   const pgOrderId = `${txCode}-${Date.now()}`;
-  const snap = await createSnapInvoice({
-    orderId: pgOrderId,
-    grossAmount: Number(tx.buyer_total),
-    title: tx.title as string,
-    allowVirtualAccount: Number(tx.item_amount) > 100_000,
-    customerEmail: auth.email,
-    customerName: auth.fullName ?? undefined,
-    txCode,
-  });
+  let snap;
+  try {
+    snap = await createSnapInvoice({
+      orderId: pgOrderId,
+      grossAmount: Number(tx.buyer_total),
+      title: tx.title as string,
+      allowVirtualAccount: Number(tx.item_amount) > 100_000,
+      customerEmail: auth.email,
+      customerName: auth.fullName ?? undefined,
+      txCode,
+    });
+  } catch (e) {
+    console.error("[POST /api/tx/[code]] createSnapInvoice failed:", e);
+    return err(
+      "INTERNAL_ERROR",
+      "Gagal membuat tagihan pembayaran. Periksa konfigurasi payment gateway.",
+      502
+    );
+  }
 
   const { data: updated, error: updateErr } = await admin
     .from("transactions")
